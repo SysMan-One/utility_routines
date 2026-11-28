@@ -42,7 +42,7 @@ together, and neither repeats the other.
 | Chapter 2 | Getting started: building, installing, and the first complete program |
 | Chapter 3 | Condition values and the message catalogue |
 | Chapter 4 | Logging: records, files, rotation, trace and hex dumps |
-| Chapter 5 | FAO, the formatter: every directive, with examples |
+| Chapter 5 | FAO, the formatter: every directive, with examples; its scanner, `$SCAN_FAO` |
 | Chapter 6 | Strings and data: counted strings, wildcards, base64, hex, CRC-32, item lists |
 | Chapter 7 | Keywords and parameters: lookup tables, command-line options, configuration files |
 | Chapter 8 | The DCL-style command line: verbs, parameters, qualifiers, help |
@@ -217,8 +217,8 @@ line are a debug-build feature. A consumer built as Release gets the shorter for
 lines with their comments. The library needs the C library and nothing else (and Winsock on Windows).
 It is plain C11. You add it to a program with three lines of CMake, and you can read all of it.
 
-**7. It is tested, on more than one libc.** Twenty-four test programs are run by CTest - twenty-five
-runs, since the CRC-32 is run twice - and a continuous-integration job builds them with glibc under
+**7. It is tested, on more than one libc.** Twenty-seven test programs are run by CTest - twenty-eight
+runs, since the CRC-32 is run twice, and one compile check - and a continuous-integration job builds them with glibc under
 AddressSanitizer and UndefinedBehaviorSanitizer, and again with musl. The hostile-input tests (a
 control string cut short, a TLV that lies about its length) allocate their buffers to the exact
 size, so a single stray octet is fatal under the sanitizer. Windows builds are run under Wine and,
@@ -338,8 +338,8 @@ ctest --test-dir build
 ```
 
 The first line chooses a build directory. The second builds the static library, the CMake target
-**`starlet`**, and the test programs. The third runs the tests: twenty-five runs, all of which should
-pass.
+**`starlet`**, and the test programs. The third runs the tests: twenty-nine of them (twenty-eight runs of
+twenty-seven programs and one compile check), all of which should pass.
 
 If you name no build type, CMake builds **Release**. That is deliberate, and it has a consequence you
 should know now: a Release build defines `NDEBUG`, which compiles out the library's own `$TRACE`
@@ -581,6 +581,12 @@ The routines return plain severities for most results. A few have codes of their
 | `FAO$K_BADDIR` | 0x12 | FAO | Unknown, malformed or truncated directive | 0 |
 | `FAO$K_NOPRM` | 0x1A | FAO | The control string wants more parameters than were given | 0 |
 | `FAO$K_FLDOVF` | 0x22 | FAO | The text of a `!n<...!>` field was longer than 512 octets and was cut | 0 |
+| `FAO$K_NOMATCH` | 0x2A | scanner | A literal, a blank or a line end is not in the input | 0 |
+| `FAO$K_BADFLD` | 0x32 | scanner | A malformed field: no digit, the wrong digit count, a bad address | 0 |
+| `FAO$K_RANGE` | 0x3A | scanner | A number out of its type or of its `{lo,hi}` | 0 |
+| `FAO$K_TRAIL` | 0x42 | scanner | Input left over after the control string | 0 |
+| `FAO$K_EOS` | 0x4A | scanner | The input ended before the control string | 0 |
+| `FAO$K_TOOLONG` | 0x52 | scanner | A string longer than its destination | 0 |
 | `UTIL$S_INVARG` | 0x102 | queues, `__util$inimsg` | A NULL or unusable argument | 0 |
 | `UTIL$S_INQUE` | 0x202 | `$INSQTAIL`, `$INSQHEAD` | The entry is already in another queue | 0 |
 | `UTIL$S_NOLOCK` | 0x302 | `$INSQTAIL`, `$INSQHEAD` | The lock of the queue could not be taken | 0 |
@@ -1181,6 +1187,47 @@ Two limits of the macro form: at most sixteen parameters, and a formatted body o
 * **A time of zero is "now".** A report of an event that happened at the epoch will show the clock
   of the moment instead. A negative time is a delta, never a date before 1970.
 
+## 5.7 Reading Text Back: `$SCAN_FAO`
+
+From 1.9.0 the directives also work the other way. `$SCAN_FAO` takes a control string in the FAO
+style and a text, and stores what it reads at the addresses you give. It replaces `sscanf`, `atoi`
+and `strtoul`, and it is strict where they are lax:
+
+```c
+uint8_t		l_area;
+uint16_t	l_node;
+size_t		l_pos;
+int		l_sts;
+
+	l_sts = $SCAN_FAO("!UB{1,63}.!UW{1,1023}", a_txt, strlen(a_txt), &l_pos, $U8(&l_area), $U16(&l_node));
+	if ( !(1 & l_sts) )
+		return	$LOG_FAO(STS$K_ERROR, "bad node address '!AZ' at column !UL", a_txt, (unsigned) l_pos + 1);
+```
+
+`sscanf("%u.%u")` takes `4294967297.1` as `1.1`, and ` 1. 2` and `-1.2` as well. The scanner refuses
+all three: the first with `FAO$K_RANGE`, the others with `FAO$K_BADFLD`, and `l_pos` says where.
+The rules, in short:
+
+* Nothing is skipped by itself. A blank is one blank; `!_` is "one or more", `!0_` "any".
+* A number takes its digits; too many for the type, or outside `{lo,hi}`, is `FAO$K_RANGE`. No sign
+  on unsigned, no `+`, no `0x`, no octal guess. `!2XB` wants exactly two digits.
+* The input must end where the control string ends (`FAO$K_TRAIL` otherwise); `!+` leaves the rest
+  to you.
+* Literal text matches ASCII letters in either case: `threshold` reads `THRESHOLD` too.
+* `!%#` takes the tail of a configuration line: blanks, a `# comment`, the line end.
+* A string field stops at the byte that follows it in the control string: `!AC:!UW` reads
+  `host:8443`.
+* `!%I`, `!%M`, `!%6`, `!%U` read the addresses that `$FAO` writes, strictly (no `010` in IPv4, one
+  separator in a MAC).
+* `$U8`, `$U16`, ... `$DSCP` around the destinations make a wrong pointer type a compile error;
+  without them, `!UL` into a `size_t` writes half of it.
+
+For a line read many times (a file of `/proc`, a protocol), compile the control string once with
+`__util$scan_fao_compile` and run it with `$SCAN_FAO_RUN`: faults of the control string show at once,
+and a line of many fields scans 1.6 to 2 times faster. The *Reference Manual*, Section 3.3, has every
+directive, the condition values and what is not there yet (optional groups such as `host[:port]`,
+dates).
+
 ---
 
 # Chapter 6
@@ -1631,6 +1678,10 @@ The rules, as the code has them:
 
 `__util$readparams` was declared in the header for years and never defined. It is gone from the
 header in 1.7.0; use `__util$getparams`.
+
+A line of a file of your own grammar - `signer <64 hex digits>`, `area.node`, `ipaddr a.b.c.d/bits` -
+is not an option of this table. Read it with `$SCAN_FAO` (Section 5.7): one call checks every field,
+its range and the rest of the line, and says the column of the first fault.
 
 ---
 
@@ -2447,14 +2498,18 @@ rule on messages and may print as they like.
 | `queue` | The empty-queue rule, the status codes, `remqent` of a stranger, the moves of the first, last and a middle entry, and a random walk of every routine against a plain array |
 | `strings` | `hex2bin`, `bzero`, `fill`, `movc5`, `strelem`, `str2asc`, `strcat_rx`, `collapse`, `uncomment`, `mask2sym`/`val2sym`, `isinrange2`, the `timespec` helpers, `$ILE3INI` and the CRC-32 check value; exact-size buffers |
 | `params` | `OPTS` sizes and signedness, quotes, abbreviations, the status after errors, an untouched `argv`, 255-octet texts, the configuration file, `showparams` |
+| `fao_macro` | `$FAO` and `__util$faoc`: plain parameters give the text of the casts; none, one and sixteen parameters; too few is 0 and `FAO$K_NOPRM` |
+| `log_tls` | The log prefix cache is per thread (Linux and Windows) |
+| `scan_fao` | `$SCAN_FAO`: every case through the interpreter and the compiled form, on exact-size heap copies with no NUL; type boundaries, blanks, signs, `0x`, keys, `!%#`, literals in either case, strings, the addresses, the IPv6 parser against `inet_pton()` on 400,000 strings, bad control strings, the macros and wrappers, a program shared by threads |
+| `scan_fao_types` | A compile check, not a program: each typed destination `$U8` ... `$DSCP` refuses a pointer of a wrong type (GCC, Clang) |
 | `log_misc` | The millisecond fraction, severity and syslog of the log routines, the `[mod\func:line]` form, `faohex` with a NULL length, the `[FAO ...]` marker, an undefined severity, the statuses of `inimsg` also from many threads, `syslog` with no host |
 
-That is twenty-four programs and twenty-five runs. The seven new tests of 1.7.0 are the ones that were
+That is twenty-seven programs, twenty-eight runs and one compile check (`scan_fao_types`). The seven new tests of 1.7.0 are the ones that were
 missing when the first edition of this manual was written: the queues, `__util$bzero` and its
 neighbours, the options parser, and the corners of FAO, the command line and the TLV routines. Not
 tested at all: the `__util$out` raw writer on its own (it is exercised through the help text and
 the log tests). `tests/run.sh` lists every program now; it is the same set as CTest, less the second
-run of `crc32`.
+run of `crc32` and the compile check.
 
 ---
 

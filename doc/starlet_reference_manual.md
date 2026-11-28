@@ -3,10 +3,10 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.7.1
+    Software Version:   STARLET Version 1.9.0
     Operating System:   Linux, Windows, Android
-    Revision/Update:    This manual supersedes the Reference Manual of Version 1.7.0.
-    Date:               31-OCT-2026
+    Revision/Update:    This manual supersedes the Reference Manual of Version 1.7.1.
+    Date:               28-NOV-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -34,7 +34,7 @@ design and for worked programs, see the *STARLET Programmer's Guide*.
 |---|---|
 | Chapter 1 | Introduction: the condition-value convention, the argument types, the naming, thread safety, how an entry reads |
 | Chapter 2 | Utility Routines (`utility_routines`): messages, logging, strings, memory, pattern matching, encodings, keywords, parameters, queues, ranges, item lists |
-| Chapter 3 | FAO and Time Services (`starlet`) |
+| Chapter 3 | FAO, the Scanner and Time Services (`starlet`, `scanfao`) |
 | Chapter 4 | Command Language Routines (`cli_routines`) |
 | Chapter 5 | TLV Protocol Routines (`avproto`) |
 | Appendix A | Condition Values and Severity |
@@ -50,6 +50,16 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.9.0
+
+Version 1.9.0 adds the scanner `$SCAN_FAO`, the parsing counterpart of `$FAO`, in the new module
+`scanfao.c` (Section 3.3): `__util$scan_faol`, `__util$scan_faoc`, `__util$scan_fao_compile`,
+`__util$scan_fao_runl`, `__util$scan_fao_runc`, the macros `$SCAN_FAO`, `$SCAN_FAO_ASC`,
+`$SCAN_FAO_RUN`, the type `SCAN$PROG`, the typed destinations `$U8` ... `$DSCP`, and the condition
+values `FAO$K_NOMATCH`, `FAO$K_BADFLD`, `FAO$K_RANGE`, `FAO$K_TRAIL`, `FAO$K_EOS` and
+`FAO$K_TOOLONG`. Nothing that existed before has changed. (Version 1.8.0 added `$FAO` and
+`__util$faoc`; Version 1.8.1 builds on Darwin.)
 
 ## Changes in Version 1.7.1
 
@@ -4157,9 +4167,10 @@ they too may be defined by the program before the header is included.
 # FAO and Time Services
 
 This chapter describes the formatter and the time routines of the STARLET module (`starlet.h`,
-`starlet.c`), together with the time helpers that `utility_routines.h` defines. The module needs
-no C run-time routine except `time()`. It does not use `<stdio.h>`, `<string.h>`, `<ctype.h>`,
-`localtime()` or `gmtime()`.
+`starlet.c`), the scanner of the module `scanfao.c` (declared in `starlet.h` too), and the time
+helpers that `utility_routines.h` defines. `starlet.c` needs no C run-time routine except `time()`.
+It does not use `<stdio.h>`, `<string.h>`, `<ctype.h>`, `localtime()` or `gmtime()`. `scanfao.c`
+needs only `memcpy()`, `memmove()`, `memcmp()` and `memset()`.
 
 | Routine | Purpose |
 |---|---|
@@ -4167,6 +4178,11 @@ no C run-time routine except `time()`. It does not use `<stdio.h>`, `<string.h>`
 | `__util$faol` | Format a control string with an array of parameters |
 | `$FAO`, `__util$faoc` | Format a control string with parameters written plain (the macro) or counted (the routine) |
 | `$FAO_DESC` | Initialize an output descriptor over a character array |
+| `__util$scan_faol` | Scan a text by a control string with an array of parameters |
+| `$SCAN_FAO`, `$SCAN_FAO_ASC`, `__util$scan_faoc` | Scan a text with parameters written plain (the macros) or counted (the routine) |
+| `__util$scan_fao_compile` | Decode a scanner control string once into a program |
+| `__util$scan_fao_runl`, `__util$scan_fao_runc`, `$SCAN_FAO_RUN` | Scan a text by a compiled program |
+| `$U8` ... `$S64`, `$ASCP`, `$CHARP`, `$SIZEP`, `$DSCP` | Typed destinations of the scanner |
 | `__util$gettim` | Return the current binary time |
 | `__util$bintim` | Convert an ASCII time string to binary time |
 | `__util$asctim` | Convert a binary time to an ASCII string |
@@ -4424,7 +4440,7 @@ the size cut: `!UB` with 257 leaves the value 1.
 
 ### 3.2.8 Time: `!%T` and `!%D`
 
-The parameter is a binary time (see Section 3.3), passed by value. Its sign decides what is shown:
+The parameter is a binary time (see Section 3.4), passed by value. Its sign decides what is shown:
 
 - A positive value is an absolute time, the number of seconds since 01-JAN-1970 00:00:00 UTC.
   `FAO$K_TZOFFSET` seconds are added.
@@ -4698,8 +4714,7 @@ initialization.
 
 With a pointer instead of an array, `sizeof` gives the size of the pointer and the capacity is
 wrong. To assign to an existing descriptor, use a compound literal:
-`dsc = (fao_desc_t) $FAO_DESC (buf);`. There is no `$FAO` macro in `starlet.h`; the routine is called
-directly, or through `$LOG_FAO` and `$PUTMSG_FAO` of `utility_routines.h`.
+`dsc = (fao_desc_t) $FAO_DESC (buf);`.
 
 **Condition Values Returned**
 
@@ -4712,7 +4727,517 @@ char       buf [256];
 fao_desc_t dsc = $FAO_DESC (buf);       /* capacity 256 */
 ```
 
-## 3.3 The Binary Time Format
+## 3.3 The Scanner: `$SCAN_FAO`
+
+The scanner is the parsing counterpart of the formatter. Its control string has the same look as an
+FAO control string (`!UL`, `!XB`, `!AC`, `!%I`, a width as in `!2XB`), but the directives **read** a
+text and store what they read at the addresses of the parameter list. It is meant to replace
+`sscanf`, `atoi` and `strtoul` in code that reads configuration files, command arguments, protocol
+lines and `/proc` files. It lives in the module `scanfao.c`; its declarations are in `starlet.h`.
+
+| Routine or macro | Purpose |
+|---|---|
+| `__util$scan_faol` | Scan a text by a control string, the parameters in an array (the interpreter) |
+| `$SCAN_FAO`, `$SCAN_FAO_ASC`, `__util$scan_faoc` | The same, the parameters written plain (the macros) or counted (the routine) |
+| `__util$scan_fao_compile` | Decode a control string once into a program, `SCAN$PROG` |
+| `__util$scan_fao_runl`, `__util$scan_fao_runc`, `$SCAN_FAO_RUN` | Scan a text by a compiled program |
+| `$U8` ... `$S64`, `$ASCP`, `$CHARP`, `$SIZEP`, `$DSCP` | Typed destinations: a wrong pointer type does not compile |
+
+### 3.3.1 Conventions of the Scanner
+
+**The input** is an address and a length. It does not need a terminating zero, and a zero inside it is
+an ordinary byte (it stops a string field, see 3.3.4). The control string is zero-terminated, as with
+`$FAO`.
+
+**The parameters** are `fao_prm_t` values, as for FAO. A destination is an address, passed as
+`(fao_prm_t)(uintptr_t) ptr`; the macros do the cast. Some directives take values before their
+destination: the capacity of `!AZ` and `!AD`, the limits of `{#,#}`, the count of `[#]`. A NULL
+destination means "check the field and store nothing", which replaces `%*d` of `sscanf`. Such a dry
+run returns what the real run would: a string is checked against its capacity even when it is not
+stored (`!AC` against 254 bytes, `!AZ` and `!AD` against the capacity parameter). `!AD` with a NULL
+buffer still stores the length when its length pointer is not NULL. `!AS` has its capacity in the
+descriptor: a NULL descriptor has none, and only the field is checked; a descriptor whose
+`dsc$a_pointer` is NULL is checked against `dsc$w_length` and gets the length, and nothing is copied.
+
+**The position.** Every routine reports, through `a_pos`, the offset in the input where the scan
+stopped. On success it is the length of the input, or, with `!+`, the start of the rest. On a failure
+it points at the byte that did not match, or at the start of the field that was refused, as the table
+of 3.3.9 says. The column for a message is `pos + 1`. `a_pos` may be NULL.
+
+**Strict by default.** These are the rules that `sscanf` and `atoi` do not have:
+
+- Blanks are never skipped by themselves. A blank in the control string is exactly one blank. For
+  "any number of blanks" write `!_` (one or more) or `!0_` (zero or more).
+- A number without a width takes all the digits that follow. If there are more than the type holds,
+  or the value is outside its `{lo,hi}`, the status is `FAO$K_RANGE`. Nothing wraps around and
+  nothing is undefined: `4294967297` for `!UL` is refused, not read as 1.
+- No sign on an unsigned field, no `+` on any field, no `0x`, no octal guess from a leading zero.
+  `!UB` reads `010` as ten.
+- With a width, `!2XB` needs exactly 2 digits; one digit is `FAO$K_BADFLD`.
+- The input must end when the control string ends, else `FAO$K_TRAIL`. To scan only the head of a
+  text, end the control string with `!+`.
+
+**Partial writes.** A field that is refused does not change its destination, and an `[n]` array is
+not changed either: all its elements are checked first, then written. The fields before the refused
+one have been written already.
+
+**Threads, locale, memory.** The scanner has no static data that changes, uses no locale (the digits
+and the case of letters come from tables of its own), no heap and no `errno`. The only C run-time
+routines it calls are `memcpy`, `memmove`, `memcmp` and `memset`. A compiled `SCAN$PROG` is only read by a
+run, so several threads may share one. The literals of a program point into its control string, so
+the control string must live at least as long as the program; a string literal does.
+
+### 3.3.2 The Scanner Directives
+
+`n` is a decimal number. "Params" is the parameters the directive takes, in order.
+
+| Directive | Reads | Params |
+|---|---|---|
+| text | Exactly these bytes; an ASCII letter matches in either case (3.3.7) | - |
+| `!!` | One `!` | - |
+| `!n*c` | Exactly n copies of the character `c` (n defaults to 1; a letter in either case). `!1*{` is a literal `{` right after a number | - |
+| `!_` / `!0_` / `!n_` | At least 1 / 0 / n blanks (space or tab) | - |
+| `!/` | A line end: LF, CR LF, a CR at the end of the input, or the end of the input | - |
+| `!%#` | The tail of a configuration line: blanks, an optional comment from `#` to the line end, then a line end as `!/` | - |
+| `!+` | The end of the control string: the rest of the input belongs to the caller | - |
+| `!nUB !nUW !nUL !nUQ` | Unsigned decimal into 8, 16, 32, 64 bits; `!Z?` is the same | `uint8_t *` ... `uint64_t *` |
+| `!nSB !nSW !nSL !nSQ` | Signed decimal: an optional `-` (no `+`), then digits; n counts the digits | `int8_t *` ... `int64_t *` |
+| `!nXB ... !nXQ` | Hexadecimal: `0-9 a-f A-F`, no `0x` | `uint8_t *` ... `uint64_t *` |
+| `!nOB ... !nOQ` | Octal | `uint8_t *` ... `uint64_t *` |
+| modifier `{lo,hi}` | Limits of a number, inside the limits of its type; `{#,#}` takes them from the parameters | (2 values before the address) |
+| modifier `[n]` | n numbers in a row, no separator, into an array; `[#]` takes n from the parameters; n is 1 to 256 | (1 value before the address) |
+| `!AC` | A string into an `ASC` (counted, zero-terminated, at most 254 bytes) | `ASC *` |
+| `!AZ` | A string, zero-terminated | capacity, `char *` |
+| `!AD` | A string, zero-terminated, and its length | capacity, `char *`, `size_t *` |
+| `!AS` | A string into a descriptor: `dsc$w_length` is the capacity on input, the length on output; no zero | `fao_desc_t *` |
+| `!nAC !nAZ !nAD !nAS` | Exactly n bytes, any bytes, blanks included | as above |
+| `!%I` | IPv4 `a.b.c.d`: 1 to 3 digits, 0 to 255, no leading zero | 4 octets (`uint8_t *`) |
+| `!%M` | MAC: six groups of 2 hex digits, separated by `:` or `-`, the same separator throughout | 6 octets |
+| `!%6` | IPv6 in the text forms of RFC 4291 (the rules of `inet_pton`) | 16 octets |
+| `!%U` | UUID `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` | 16 octets |
+
+The modifiers follow the directive, in any order, each at most once: `!UL{1,65535}`, `!2XB[32]`,
+`!1UB{1,9}[4]`. The order of the parameters does not follow the order of the modifiers: with both
+`{#,#}` and `[#]` it is always `lo`, `hi`, the count, then the destination, so `!UB{#,#}[#]` and
+`!UB[#]{#,#}` take the same list. The octets of the address directives are stored in network order.
+
+A directive that is not in the table, a width where none is allowed (`!2%I`, `!2/`), a zero width
+(`!0UL`), a limit outside the type (`!UB{0,300}`), `lo > hi`, `[0]` or `[257]`, and a `!+` that is not
+at the end are `FAO$K_BADDIR`.
+
+### 3.3.3 Numbers
+
+Without a width a number is the run of digits of its base that starts at the current position; there
+must be one digit at least. With a width n there must be exactly n digits: `!4UW-!2UB-!2UB` reads
+`2026-11-28` and refuses `2026-1-28` with `FAO$K_BADFLD` at the `-` after the `1` (offset 6), where a
+second digit should be. Leading zeros are allowed and
+mean nothing (`0007` is 7). For `!S?` the width counts the digits after the `-`.
+
+The value is checked against the limits: those of the type, or `{lo,hi}` when given. A value out of
+them, or a run of digits too long for 64 bits, is `FAO$K_RANGE`, and `pos` is the **start** of the
+number, so the message can point at it. In an `[n]` array that is the start of the element that
+failed, not of the array: `!1UB{0,5}[3]` on `129` is `FAO$K_RANGE` at 2. The limits are decimal, a `-` allowed for a signed
+field; an unsigned limit can be as large as 18446744073709551615. `{#,#}` takes `lo` and `hi` from
+the parameter list, before the destination; limits from the parameters that do not fit the type, or
+`lo > hi`, are `FAO$K_BADDIR` at run time.
+
+`[n]` reads n numbers with no separator between them into an array of the type. It is the form for a
+hexadecimal key: `!2XB[32]` reads 64 hex digits into 32 octets. Without a width the first element
+would take all the digits, so `[n]` is nearly always used with a width.
+
+### 3.3.4 Strings
+
+A string without a width runs to the first blank, CR, LF or zero byte, to the end of the input, or to
+the byte that stands right after the directive in the control string: `!AC:!UW` stops the name at
+`:`, `!AD=!AD` stops the key at `=`. That byte is the next literal character, the `!` of `!!`, the `c`
+of `!n*c`, or `#` before `!%#`. A letter stops the string in either case, as a literal does (3.3.7).
+An empty string is `FAO$K_BADFLD` (or `FAO$K_EOS` at the end of the input).
+
+With a width, `!nAC` takes exactly n bytes, whatever they are.
+
+The capacity is checked before anything is copied. A string that does not fit is `FAO$K_TOOLONG`,
+with `pos` at the start of the field, and the destination is not changed. `!AZ` and `!AD` need room
+for the terminating zero: a capacity of 16 holds 15 bytes. `!AC` holds 254 bytes. `!AS` stores no
+zero and sets `dsc$w_length` to the length.
+
+### 3.3.5 Addresses
+
+`!%I` refuses a leading zero in an octet (`010` is octal to `inet_aton`, so it is ambiguous), a value
+above 255, and a missing octet. `!%M` refuses a group of one or three digits (`1ff-2-3-...`), a blank
+in a group, a mixed separator (`08-00:2b-...`), and a hex digit right after the last group. `!%U`
+needs the groups 8-4-4-4-12 with `-`.
+
+`!%6` takes the longest run of hex digits, `:` and `.` (at most 45 bytes) and checks it as an IPv6
+address: 1 to 4 hex digits per group, one `::` that stands for one or more zero groups, an optional
+dotted IPv4 address in the last 32 bits (`::ffff:192.168.1.10`). The parser is the scanner's own, not
+`inet_pton`, so it builds on every platform of the library; the regression test checks that it
+accepts what `inet_pton` accepts and gives the same octets. Because the run is greedy, write a port
+after an IPv6 address in brackets: `[!%6]:!UW`. A bad IPv6 address is `FAO$K_BADFLD` at its start.
+
+### 3.3.6 Blanks, Line Ends and Comments
+
+`!_` needs one blank at least, `!0_` none, `!n_` n at least; all take every blank there is. `!/`
+accepts LF, CR LF, a CR that is the last byte of the input (a line from `fgets` of a CR LF file with
+its LF cut off), and the end of the input. A CR followed by anything else is `FAO$K_NOMATCH` at
+the CR.
+
+`!%#` is made for configuration files, where a value may be followed by a comment. It takes any
+blanks, then, if the next byte is `#`, everything up to the line end, and then the line end as `!/`
+does. So `"threshold!_!UL{1,16}!%#"` accepts `threshold 3`, `threshold 3   # signers` and
+`threshold 3#x`, and refuses `threshold 3 x` with `FAO$K_NOMATCH` at the `x`.
+
+### 3.3.7 Literal Text and the Case of Letters
+
+Literal text in the control string matches without regard to case: an ASCII letter `A`-`Z` or `a`-`z`
+matches its other case, so `"threshold!_!UL"` accepts `threshold 2`, `THRESHOLD 2` and
+`Threshold 2`. Every other byte matches only itself: digits, punctuation, and every byte above 127
+(UTF-8 is compared byte for byte). The same holds for `!n*c` and for the byte that stops a string
+(3.3.4). The comparison uses a table, not `tolower`, so it does not depend on the locale. A letter
+that differs is `FAO$K_NOMATCH` at that letter.
+
+Digits are not affected, and the hexadecimal directives accept `a-f` and `A-F` anyway.
+
+### 3.3.8 Typed Destinations
+
+The scanner cannot see the type of a destination. `!UL` stores 4 bytes; given a `size_t *` it stores
+4 bytes of 8, and `-Wformat` knows nothing of these control strings. The wrappers below turn a
+destination into an `fao_prm_t` only if it has exactly the type of the table, so that a wrong one is a
+compile error. The type must be the same, not only of the same width: on LP64 Linux `uint64_t` is
+`unsigned long`, so `$U64` refuses an `unsigned long long *`, and on Windows `uint32_t` is
+`unsigned int`, so `$U32` refuses an `unsigned long *`. What is refused depends on the target: on a
+32-bit target (ILP32, e.g. ARMv7) `size_t` and `uint32_t` are both `unsigned int`, so `$U32(&size)` and
+`$SIZEP(&u32)` compile there and fail only on a 64-bit one - build on a 64-bit target too. Declare the
+destinations with the types of `<stdint.h>`:
+
+| Wrapper | Takes | For |
+|---|---|---|
+| `$U8(p)`, `$U16(p)`, `$U32(p)`, `$U64(p)` | `uint8_t *` ... `uint64_t *` | `!U? !Z? !X? !O?` of that size, their `[n]` arrays; `$U8` also for the octets of `!%I !%M !%6 !%U` |
+| `$S8(p)`, `$S16(p)`, `$S32(p)`, `$S64(p)` | `int8_t *` ... `int64_t *` | `!S?` |
+| `$ASCP(p)` | `ASC *` | `!AC` |
+| `$CHARP(p)` | `char *` | the buffer of `!AZ` and `!AD` |
+| `$SIZEP(p)` | `size_t *` | the length of `!AD` |
+| `$DSCP(p)` | `fao_desc_t *` | `!AS` |
+
+Each wrapper is a call of a `static inline` function with a parameter of that pointer type. Passing a
+pointer of another type is a constraint violation of C. GCC 14 and later report it as an error by
+default; for older GCC and for Clang add `-Werror=incompatible-pointer-types`. A pointer of the same
+width and the other signedness (`int16_t *` to `$U16`) is only the warning `-Wpointer-sign`, because
+it stores the right number of bytes. NULL is accepted ("check only", 3.3.1). For an array, pass the array: `$U8(l_mac)`,
+not `$U8(&l_mac)`. Capacities, limits and counts are values; write them plain.
+
+```c
+uint8_t		l_area;
+uint16_t	l_node;
+
+	l_sts = $SCAN_FAO("!UB{1,63}.!UW{1,1023}", l_txt, l_len, &l_pos, $U8(&l_area), $U16(&l_node));
+	/* $U8(&l_node) would not compile: uint16_t * is not uint8_t * */
+```
+
+The CTest test `scan_fao_types` checks that each wrapper refuses a wrong type.
+
+### 3.3.9 Condition Values of the Scanner
+
+The new values follow the layout of the other `FAO$K_*` values (Section 3.1): no facility, severity
+error, message numbers 5 to 10 after `FAO$K_FLDOVF`. All are even.
+
+| Name | Value | Meaning | `pos` points at |
+|---|---|---|---|
+| `STS$K_SUCCESS` | 1 | The whole input matched (or its head, with `!+`) | The end of the input, or the start of the rest |
+| `FAO$K_NOMATCH` | 0x2A | A literal, a blank, a line end or `!n*c` is not in the input | The first byte that does not match |
+| `FAO$K_BADFLD` | 0x32 | A bad field: no digit, the wrong number of digits, a bad address, an empty string | The bad byte (or the start of the octet, group or IPv6 address) |
+| `FAO$K_RANGE` | 0x3A | A number does not fit its type or its `{lo,hi}` | **The start of the number** (in an `[n]` array, of the element that failed) |
+| `FAO$K_TRAIL` | 0x42 | The control string ended, the input did not | The first byte left over |
+| `FAO$K_EOS` | 0x4A | The input ended, the control string did not | The end of the input |
+| `FAO$K_TOOLONG` | 0x52 | A string is longer than its destination; nothing was stored | The start of the field |
+| `FAO$K_BADDIR` | 0x12 | The control string is bad (3.3.2) | Where the scan stood; for `__util$scan_fao_compile`, the offset in the control string |
+| `FAO$K_NOPRM` | 0x1A | The directives want more parameters than were given | Where the scan stood |
+| `STS$K_ERROR` | 2 | A NULL argument, or a negative count (*`a_pos` is not written*) | - |
+
+`FAO$K_BADDIR` and `FAO$K_NOPRM` are the programmer's errors; the others are errors of the input.
+There is no message catalogue for these values; the caller writes its own message with the column:
+
+```c
+	if ( !(1 & (l_sts = $SCAN_FAO("threshold!_!UL{1,16}!%#", l_line, l_len, &l_pos, $U32(&l_thr)))) )
+		return	$LOG_FAO(STS$K_ERROR, "!AZ line !UL column !UL: bad threshold (status !XL)",
+				a_path, l_lineno, (unsigned) l_pos + 1, l_sts);
+```
+
+### 3.3.10 Not in This Version
+
+These are planned and not done; a control string that uses them is `FAO$K_BADDIR` or does not do
+what it seems to:
+
+- optional groups and alternatives, such as `host[:port]` or "a number or a word": scan twice for now
+  (`!AC:!UW{1,65535}`, and `FAO$K_EOS` right after the name means "no port");
+- a strictly case-sensitive literal: every literal is case-insensitive in this version;
+- dates and times (`!%D`, `!%T` through `__util$bintim`);
+- a string "to the end of the line" with blanks inside (`key = some text`);
+- an all-or-nothing mode in which no field is stored unless the whole input matches.
+
+## __util$scan_faol -- Scan a Text with a Parameter List
+
+The Scan with List routine matches a text against a scanner control string and stores the fields at
+the addresses of an array of parameters. It is the interpreter: it decodes one directive at a time.
+
+**Format**
+
+```c
+int __util$scan_faol (const char *a_ctl, const char *a_src, size_t a_srclen, size_t *a_pos,
+                      const fao_prm_t *a_prmlst, int a_prmcnt);
+```
+
+**Returns**
+
+`int`, write only, by value. A condition value (3.3.9).
+
+**Arguments**
+
+| Argument | Type | Access | Mechanism | Description |
+|---|---|---|---|---|
+| `a_ctl` | `const char *` | read only | by reference | Zero-terminated control string |
+| `a_src` | `const char *` | read only | by reference | The text; no terminating zero needed. May be NULL when `a_srclen` is 0 |
+| `a_srclen` | `size_t` | read only | by value | The length of the text |
+| `a_pos` | `size_t *` | write only | by reference | Receives the offset where the scan stopped. May be NULL |
+| `a_prmlst` | `const fao_prm_t *` | read only | by reference | The parameters: destinations, and the values that directives take before them. May be NULL when `a_prmcnt` is 0 |
+| `a_prmcnt` | `int` | read only | by value | The number of elements in `a_prmlst` |
+
+**Description**
+
+The routine walks the control string and the text together, as Sections 3.3.1 to 3.3.8 describe, and
+stops at the first failure. A directive that wants a parameter past `a_prmcnt` stops the scan with
+`FAO$K_NOPRM`. Because the interpreter decodes a directive only when it gets there, a fault of the
+control string after the point of failure is not seen: `"x!Q"` on the text `y` is `FAO$K_NOMATCH`.
+Use `__util$scan_fao_compile` to check a control string as a whole.
+
+**Condition Values Returned**
+
+Those of 3.3.9.
+
+**Example**
+
+```c
+fao_prm_t	l_prm [2];
+uint8_t		l_area;
+uint16_t	l_node;
+size_t		l_pos;
+int		l_sts;
+
+	l_prm [0] = (fao_prm_t) (uintptr_t) &l_area;
+	l_prm [1] = (fao_prm_t) (uintptr_t) &l_node;
+
+	l_sts = __util$scan_faol ("!UB{1,63}.!UW{1,1023}", "1.17", 4, &l_pos, l_prm, 2);
+	/* STS$K_SUCCESS, l_area 1, l_node 17, l_pos 4; "4294967297.1" gives FAO$K_RANGE at 0 */
+```
+
+## $SCAN_FAO, $SCAN_FAO_ASC, __util$scan_faoc -- Scan with the Parameters Written Plain
+
+`$SCAN_FAO` scans a text with the parameters written plain. It is the macro to use in code;
+`__util$scan_faoc` is the routine it calls. `$SCAN_FAO_ASC` takes the text from a counted string.
+
+**Format**
+
+```c
+#define $SCAN_FAO(ctl, src, srclen, pos, ...)
+#define $SCAN_FAO_ASC(ctl, asc, pos, ...)
+
+int __util$scan_faoc (const char *a_ctl, const char *a_src, size_t a_srclen, size_t *a_pos,
+                      int a_prmcnt, ...);
+```
+
+**Returns**
+
+`int`, write only, by value. A condition value (3.3.9).
+
+**Arguments**
+
+| Argument | Type | Access | Mechanism | Description |
+|---|---|---|---|---|
+| `ctl`, `a_ctl` | `const char *` | read only | by reference | Zero-terminated control string |
+| `src`, `a_src` | `const char *` | read only | by reference | The text |
+| `srclen`, `a_srclen` | `size_t` | read only | by value | Its length |
+| `asc` | `ASC *` | read only | by reference | `$SCAN_FAO_ASC` only: the text as a counted string |
+| `pos`, `a_pos` | `size_t *` | write only | by reference | Receives the offset where the scan stopped. May be NULL |
+| `a_prmcnt` | `int` | read only | by value | `__util$scan_faoc` only: the number of the parameters that follow |
+| `...` | any pointer or scalar (macros), `fao_prm_t` (routine) | read only | by value | The parameters: 0 to 16 for the macros |
+
+**Description**
+
+The macros cast every parameter to `fao_prm_t` and count them with `FAO$_NARG` and `FAO$_EACH`, as
+`$FAO` does, and call `__util$scan_faoc`. The routine gathers at most `FAO$K_MAXPRM` (64)
+parameters into an array and calls `__util$scan_faol`. A control string that wants more parameters
+than were given stops with `FAO$K_NOPRM`; nothing is read past the argument list. For more than 16
+parameters, build the array and call `__util$scan_faol`. Use the typed wrappers of 3.3.8 for the
+destinations.
+
+**Condition Values Returned**
+
+Those of 3.3.9; `__util$scan_faoc` also returns `STS$K_ERROR` for a negative `a_prmcnt`.
+
+**Example**
+
+```c
+ASC		l_host;
+uint16_t	l_port;
+size_t		l_pos;
+int		l_sts;
+
+	/* "www.example.com:8443" -> l_host "www.example.com", l_port 8443 */
+	l_sts = $SCAN_FAO("!AC:!UW{1,65535}", l_txt, l_len, &l_pos, $ASCP(&l_host), $U16(&l_port));
+	if ( (l_sts == FAO$K_EOS) && (l_pos == $ASCLEN(&l_host)) )
+		l_port = 443;			/* no ":port" - the default */
+	else if ( !(1 & l_sts) )
+		return	$LOG_FAO(STS$K_ERROR, "bad address '!AD' at column !UL", (int) l_len, l_txt, (unsigned) l_pos + 1);
+```
+
+## __util$scan_fao_compile -- Compile a Scanner Control String
+
+The Compile routine decodes a control string once into a program that `__util$scan_fao_runl`,
+`__util$scan_fao_runc` and `$SCAN_FAO_RUN` execute.
+
+**Format**
+
+```c
+#define SCAN$K_MAXOPS   48
+#define SCAN$K_MAXRPT   256
+
+typedef struct scan_prog_t
+{
+    uint16_t  nops;
+    SCAN$OP   ops [SCAN$K_MAXOPS];
+} SCAN$PROG;
+
+int __util$scan_fao_compile (const char *a_ctl, SCAN$PROG *a_prog, size_t *a_pos);
+```
+
+**Returns**
+
+`int`, write only, by value. A condition value.
+
+**Arguments**
+
+| Argument | Type | Access | Mechanism | Description |
+|---|---|---|---|---|
+| `a_ctl` | `const char *` | read only | by reference | Zero-terminated control string. It must live as long as the program |
+| `a_prog` | `SCAN$PROG *` | write only | by reference | Receives the program |
+| `a_pos` | `size_t *` | write only | by reference | On `FAO$K_BADDIR`, receives the offset of the bad element in the control string. May be NULL |
+
+**Description**
+
+The program is an array of elements, one per directive or run of literal text, at most
+`SCAN$K_MAXOPS` (48). It takes about 2 KB, needs no heap and can be kept in static storage. The fields
+of `SCAN$OP` are private to the scanner. After the call the program is only read, so threads may
+share it.
+
+Compilation finds every fault of the control string, wherever it is, and does not depend on the
+input. It costs about as much as one scan by the interpreter, and a compiled scan of a line with many
+fields is 1.6 to 2 times faster than the interpreter. Compile once at start-up the control strings
+that run on many lines; for a one-off scan `$SCAN_FAO` is enough.
+
+On a failure `a_prog->nops` is 0: run anyway, such a program matches only an empty input.
+
+**Condition Values Returned**
+
+| Value | Meaning |
+|---|---|
+| `STS$K_SUCCESS` | The program is ready |
+| `FAO$K_BADDIR` | A bad directive, more than `SCAN$K_MAXOPS` elements, or a `!+` that is not at the end |
+| `STS$K_ERROR` | `a_ctl` or `a_prog` is NULL |
+
+**Example**
+
+```c
+static	SCAN$PROG	s_tcp4;		/* a line of /proc/net/tcp */
+
+	if ( !(1 & __util$scan_fao_compile ("!0_!UL:!_!8XL:!4XW!_!8XL:!4XW!_!2XB!+", &s_tcp4, &l_pos)) )
+		return	$LOG_FAO(STS$K_FATAL, "bad control string at !UL", (unsigned) l_pos);
+```
+
+## __util$scan_fao_runl, __util$scan_fao_runc, $SCAN_FAO_RUN -- Scan by a Compiled Program
+
+**Format**
+
+```c
+int __util$scan_fao_runl (const SCAN$PROG *a_prog, const char *a_src, size_t a_srclen, size_t *a_pos,
+                          const fao_prm_t *a_prmlst, int a_prmcnt);
+
+int __util$scan_fao_runc (const SCAN$PROG *a_prog, const char *a_src, size_t a_srclen, size_t *a_pos,
+                          int a_prmcnt, ...);
+
+#define $SCAN_FAO_RUN(prog, src, srclen, pos, ...)
+```
+
+**Returns**
+
+`int`, write only, by value. A condition value (3.3.9).
+
+**Arguments**
+
+| Argument | Type | Access | Mechanism | Description |
+|---|---|---|---|---|
+| `a_prog`, `prog` | `const SCAN$PROG *` | read only | by reference | A program of `__util$scan_fao_compile` |
+| the others | | | | As for `__util$scan_faol` and `__util$scan_faoc` |
+
+**Description**
+
+The routines do what `__util$scan_faol` and `__util$scan_faoc` do, with the control string decoded
+already. The status and the position are the same as the interpreter gives for the same control
+string and input; the regression test runs every case both ways and compares them. `FAO$K_BADDIR`
+comes back only for limits or a count from the parameter list that do not fit. `$SCAN_FAO_RUN`
+casts and counts the parameters as `$SCAN_FAO` does.
+
+**Condition Values Returned**
+
+Those of 3.3.9; `STS$K_ERROR` also for a NULL `a_prog` and a negative `a_prmcnt`.
+
+**Example**
+
+```c
+uint32_t	l_lia, l_ria;
+uint16_t	l_lpn, l_rpn;
+uint8_t		l_state;
+
+	l_sts = $SCAN_FAO_RUN(&s_tcp4, l_line, l_len, &l_pos, NULL, $U32(&l_lia), $U16(&l_lpn),
+			$U32(&l_ria), $U16(&l_rpn), $U8(&l_state));
+```
+
+## $U8, $U16, $U32, $U64, $S8, $S16, $S32, $S64, $ASCP, $CHARP, $SIZEP, $DSCP -- Typed Destinations
+
+**Format**
+
+```c
+#define $U8(p)      __scan$u8(p)        /* static inline fao_prm_t __scan$u8 (uint8_t *a_p) */
+...
+#define $DSCP(p)    __scan$dscp(p)      /* static inline fao_prm_t __scan$dscp (fao_desc_t *a_p) */
+```
+
+**Returns**
+
+`fao_prm_t`: the address `p`, for the parameter list of the scanner.
+
+**Arguments**
+
+| Argument | Type | Access | Mechanism | Description |
+|---|---|---|---|---|
+| `p` | the type of the table of 3.3.8 | none | by reference | A destination, or NULL |
+
+**Description**
+
+See Section 3.3.8. The wrappers are of use only for the scanner; `$FAO` takes values, not
+destinations.
+
+**Condition Values Returned**
+
+None. A wrong pointer type is a compile-time error.
+
+**Example**
+
+```c
+uint8_t		l_mac [6];
+
+	l_sts = $SCAN_FAO("!%M", a_text, strlen (a_text), NULL, $U8(l_mac));
+```
+
+## 3.4 The Binary Time Format
 
 The time routines of this module do NOT use the OpenVMS format (a quadword of 100-nanosecond
 ticks since 17-NOV-1858). A binary time here is an `fao_time_t`, which is `time_t` unless
@@ -4826,7 +5351,7 @@ Limits: hours 0 to 23, minutes 0 to 59, seconds 0 to 59, hundredths 0 to 99. A n
 range of the type.
 
 An absolute date before 01-JAN-1970 is refused with `FAO$K_IVTIME`: a negative value would be
-read as a delta (Section 3.3). A date of 01-JAN-1970 00:00:00 in the zone UTC gives 0.
+read as a delta (Section 3.4). A date of 01-JAN-1970 00:00:00 in the zone UTC gives 0.
 
 **Condition Values Returned**
 
@@ -5165,7 +5690,7 @@ __util$timbuf (NULL, &tm);
 /* tm.tm_year == 2026, tm.tm_mon == 10 in October */
 ```
 
-## 3.4 FAO in Logging and Message Calls
+## 3.5 FAO in Logging and Message Calls
 
 The macros `$LOG_FAO` and `$PUTMSG_FAO` of `utility_routines.h` pass an FAO control string and its
 parameters to `__util$faol`. They count the parameters (up to 16) and cast each to `fao_prm_t`, so
@@ -5173,7 +5698,7 @@ a call reads `$LOG_FAO (STS$K_INFO, "if=!AZ rx=!UL peer=!%I", "eth0", 777, l_ip4
 described in Chapter 2. The routine `__util$faohex`, which formats up to 16 octets as one line of
 hexadecimal and ASCII text, is not an FAO directive; it is also described in Chapter 2.
 
-## 3.5 Differences from OpenVMS
+## 3.6 Differences from OpenVMS
 
 | Item | OpenVMS | STARLET |
 |---|---|---|
@@ -5184,8 +5709,9 @@ hexadecimal and ASCII text, is not an FAO directive; it is also described in Cha
 | `!%T`, `!%D` parameter | Address of a quadword; 0 = current time | The time by value; 0 = current time |
 | Hundredths of a second | Real | Always `00` |
 | `!%M !%I !%6 !%U` | Not in FAO | Added |
+| Parsing text by FAO directives | Not in OpenVMS (closest: `LIB$TPARSE`, `OTS$CVT_TU_L`) | `$SCAN_FAO` (Section 3.3) |
 
-## 3.6 Changes in Version 1.7.0
+## 3.7 Changes in Version 1.7.0
 
 The 1.6.11 edition of this manual listed defects of this module. They are corrected. What a
 consumer can notice:
@@ -6597,6 +7123,12 @@ was 6 in Version 1.6.11 and `UTIL$S_NOLOCK` was 0x202.
 | `FAO$K_BADDIR` | 0x12 | 2 (error) | 2 | `__util$fao`, `__util$faol`: unknown, malformed or truncated directive |
 | `FAO$K_NOPRM` | 0x1A | 2 (error) | 3 | `__util$fao`, `__util$faol`: too few parameters |
 | `FAO$K_FLDOVF` | 0x22 | 2 (error) | 4 | `__util$fao`, `__util$faol`: a `!n<...!>` field was cut |
+| `FAO$K_NOMATCH` | 0x2A | 2 (error) | 5 | The scanner: a literal, a blank or a line end is not in the input |
+| `FAO$K_BADFLD` | 0x32 | 2 (error) | 6 | The scanner: a malformed field |
+| `FAO$K_RANGE` | 0x3A | 2 (error) | 7 | The scanner: a number out of its type or its limits |
+| `FAO$K_TRAIL` | 0x42 | 2 (error) | 8 | The scanner: input left after the control string |
+| `FAO$K_EOS` | 0x4A | 2 (error) | 9 | The scanner: the input ended first |
+| `FAO$K_TOOLONG` | 0x52 | 2 (error) | 10 | The scanner: a string longer than its destination |
 | `UTIL$S_INVARG` | 0x102 | 2 (error) | 0x20 | The queue routines and `__util$inimsg`: a NULL or unusable argument |
 | `UTIL$S_INQUE` | 0x202 | 2 (error) | 0x40 | `__util$insqhead`, `__util$insqtail`: the entry is on another queue |
 | `UTIL$S_NOLOCK` | 0x302 | 2 (error) | 0x60 | The queue routines: the spin lock was not acquired |
@@ -6645,6 +7177,7 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `$ASCINI` | Initializer fields of an ASC | utility_routines | 2 |
 | `$ASCLEN` | Length of an ASC | utility_routines | 2 |
 | `$ASCNIL` | Empty ASC initializer | utility_routines | 2 |
+| `$ASCP, $CHARP, $SIZEP, $DSCP` | Typed destinations of the scanner (strings) | starlet | 3 |
 | `$ASCPTR` | Address of the text of an ASC | utility_routines | 2 |
 | `$ATOMIC_DEC` | Atomic decrement (fetch and subtract 1) | utility_routines | 2 |
 | `$ATOMIC_INC` | Atomic increment (fetch and add 1) | utility_routines | 2 |
@@ -6697,14 +7230,20 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `ENTRY, __QUEUE` | Structures of a queue and its entries | utility_routines | 2 |
 | `FAO$GETTIME` | Compile-time source of the current time | starlet | 3 |
 | `FAO$K_BADDIR` | Condition value: bad, unknown or truncated directive (0x12) | starlet | 3 |
+| `FAO$K_BADFLD` | Condition value: a malformed field (scanner) | starlet | 3 |
 | `FAO$K_BUFOVF` | Condition value: output truncated | starlet | 3 |
+| `FAO$K_EOS` | Condition value: the input ended first (scanner) | starlet | 3 |
 | `FAO$K_FLDBUF` | Limit: the longest text of a !n<...!> field (512) | starlet | 3 |
 | `FAO$K_FLDOVF` | Condition value: a !n<...!> field was cut | starlet | 3 |
 | `FAO$K_IVTIME` | Condition value: invalid time | starlet | 3 |
 | `FAO$K_MAXDEPTH` | Limit: nesting depth of FAO groups (4) | starlet | 3 |
 | `FAO$K_MAXPRM` | Limit: parameters cached by __util$fao (64) | starlet | 3 |
 | `FAO$K_NEGTIM` | Condition value: negative time result | starlet | 3 |
+| `FAO$K_NOMATCH` | Condition value: a literal did not match (scanner) | starlet | 3 |
 | `FAO$K_NOPRM` | Condition value: too few parameters | starlet | 3 |
+| `FAO$K_RANGE` | Condition value: a number out of range (scanner) | starlet | 3 |
+| `FAO$K_TOOLONG` | Condition value: a string longer than its destination (scanner) | starlet | 3 |
+| `FAO$K_TRAIL` | Condition value: input left over (scanner) | starlet | 3 |
 | `FAO$K_TZOFFSET` | Compile-time time zone offset in seconds | starlet | 3 |
 | `FAO$T_TIME` | Compile-time type behind fao_time_t | starlet | 3 |
 | `$FAO` | Format into a buffer, the parameters written plain (macro) | starlet | 3 |
@@ -6735,7 +7274,14 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `$REMQENT` | Macro form of __util$remqent | utility_routines | 2 |
 | `$REMQHEAD` | Macro form of __util$remqhead | utility_routines | 2 |
 | `$REMQTAIL` | Macro form of __util$remqtail | utility_routines | 2 |
+| `$S8, $S16, $S32, $S64` | Typed destinations of the scanner (signed) | starlet | 3 |
 | `s___time` | Internal: current time as a timespec | utility_routines | 2 |
+| `SCAN$K_MAXOPS` | Limit: elements of a compiled scanner control string (48) | starlet | 3 |
+| `SCAN$K_MAXRPT` | Limit: the largest [n] of the scanner (256) | starlet | 3 |
+| `SCAN$PROG` | A compiled scanner control string | starlet | 3 |
+| `$SCAN_FAO` | Scan a text, the parameters written plain (macro) | starlet | 3 |
+| `$SCAN_FAO_ASC` | Scan a counted string, the parameters written plain (macro) | starlet | 3 |
+| `$SCAN_FAO_RUN` | Scan by a compiled program, the parameters written plain (macro) | starlet | 3 |
 | `$SEV, $MSG, $FAC` | Extract severity, message number, facility (Appendix A) | utility_routines | 2 |
 | `STS$C__WARN ... STS$C__UNDEF` | One-letter severity codes | utility_routines | 2 |
 | `STS$K_WARN ... STS$K_FATAL, STS$K_UNDEF, STS$K_MAX` | Severity values (Appendix A) | utility_routines | 2 |
@@ -6759,6 +7305,7 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `__tlv$lookup` | Find a record and return the address of its value | avproto | 5 |
 | `__tlv$put` | Append a TLV record to a PDU | avproto | 5 |
 | `$TRACE` | Macro: write a trace record | utility_routines | 2 |
+| `$U8, $U16, $U32, $U64` | Typed destinations of the scanner (unsigned) | starlet | 3 |
 | `$UNLOCK_LONG` | Macro form of __util$unlockspin | utility_routines | 2 |
 | `__util$add_time` | Add two timespec values | utility_routines | 3 |
 | `__util$add_times` | Add two binary times | starlet | 3 |
@@ -6823,6 +7370,11 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `__util$rewindlogfile` | Truncate the log file past a size | utility_routines | 2 |
 | `__util$rotatelogfile` | Rotate the log file past a size | utility_routines | 2 |
 | `UTIL$S_DUPFAC` | Condition value: catalogue of the facility registered already (0x400) | utility_routines | 2 |
+| `__util$scan_fao_compile` | Decode a scanner control string into a program | starlet | 3 |
+| `__util$scan_fao_runc` | Scan by a compiled program, a counted parameter list | starlet | 3 |
+| `__util$scan_fao_runl` | Scan by a compiled program, a parameter array | starlet | 3 |
+| `__util$scan_faoc` | Scan a text, a counted parameter list - the routine of $SCAN_FAO | starlet | 3 |
+| `__util$scan_faol` | Scan a text by a control string, a parameter array | starlet | 3 |
 | `__util$setlogfd` | Send the log to an open file descriptor | utility_routines | 2 |
 | `__util$showparams` | Show the options table | utility_routines | 2 |
 | `UTIL$S_INQUE` | Condition value: entry on another queue (0x202) | utility_routines | 2 |

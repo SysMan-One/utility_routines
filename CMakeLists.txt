@@ -202,13 +202,19 @@
 #		26-NOV-2026	RRL	VERSION -> 1.8.1. Builds on Darwin (macOS; iOS next): utility_routines V.01-34ECO03,
 #					__gettid() through pthread_threadid_np(), CLOCK_REALTIME where there is no
 #					CLOCK_REALTIME_COARSE, avproto.h byte order through <libkern/OSByteOrder.h>.
+#		28-NOV-2026	RRL	VERSION -> 1.9.0. SCAN_FAO - the parsing counterpart of FAO, a new module
+#					scanfao.c (X.01-00; starlet.h X.01-06): scan_faol/scan_faoc, the compiled
+#					form (scan_fao_compile, scan_fao_runl/runc), strict fields with range
+#					limits, the column of the error, literals case-insensitive (ASCII), the
+#					typed destination wrappers; the codes NOMATCH ... TOOLONG.  Tests
+#					scan_fao and scan_fao_types (a wrong destination type must not compile).
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.8.1 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.9.0 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.
@@ -268,6 +274,7 @@ set (SRC_LIST
 	utility_routines.h
 	starlet.c
 	starlet.h
+	scanfao.c
 )
 
 add_library (starlet STATIC
@@ -308,7 +315,7 @@ if (BUILD_TESTING)
 	enable_testing()
 
 	set (STARLET_TESTS status_convention cli_features tlv cli_help log_overflow setlogfd putmsg_fao cli_nested cli_filepath fao_addr pattern_match log_fao base64 crc32 lookup_key
-		fao_edge fao_macro tlv_hostile cli_rules queue strings params log_misc log_tls)
+		fao_edge fao_macro tlv_hostile cli_rules queue strings params log_misc log_tls scan_fao)
 	# logrotate: Windows passes it (Windows 11, 22-OCT-2026); Wine does not - its delete-pending name of a removed,
 	# still-open file differs from Windows, so a cross build that runs its tests under Wine leaves it out
 	if (NOT (WIN32 AND CMAKE_CROSSCOMPILING_EMULATOR MATCHES "wine"))
@@ -335,6 +342,15 @@ if (BUILD_TESTING)
 	# The tables too, not only the engine this processor gets
 	add_test (NAME crc32_software COMMAND test_crc32)
 	set_tests_properties (crc32_software PROPERTIES ENVIRONMENT "STARLET_CRC32=SOFTWARE")
+
+	# The typed destination wrappers of the scanner: the right types compile, a wrong one must not.
+	# GCC and Clang only (the flag that makes the diagnostic an error everywhere is theirs).
+	if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+		add_test (NAME scan_fao_types COMMAND ${CMAKE_COMMAND}
+			-DCC=${CMAKE_C_COMPILER} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_scan_fao_types.c
+			-DINC=${CMAKE_CURRENT_SOURCE_DIR}
+			-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_compile_fail.cmake)
+	endif()
 endif()
 
 
