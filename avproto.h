@@ -40,6 +40,9 @@
 **
 **	26-NOV-2026	RRL	StarLet 1.8.1: Darwin (macOS, iOS): be16/be32/be64toh(), htobe16/32/64() through OSSwap*() of <libkern/OSByteOrder.h>.
 **
+**	28-NOV-2026	RRL	__tlv$hset()/__tlv$hget(): the signature length is counted by a loop that stops at NUL, not by
+**				strnlen() with a bound of 9 - GCC -O1 -Wstringop-overread (fatal with -Werror) on a shorter literal (TheWorks 48-91).
+**
 **--
 */
 
@@ -231,7 +234,8 @@ AVPROTO_PDU	*l_pdu = (AVPROTO_PDU *) a_pdup;
 		return	STS$K_ERROR;
 
 	/* A signature longer than the magic field is rejected, exactly as __tlv$hget() does - never cut silently */
-	if ( (l_siglen = strnlen((const char *) a_sig, sizeof(l_pdu->r_hdr.magic) + 1)) > sizeof(l_pdu->r_hdr.magic) )
+	for ( l_siglen = 0; (l_siglen <= sizeof(l_pdu->r_hdr.magic)) && a_sig[l_siglen]; l_siglen++ ) {}	/* not strnlen: its bound	*/
+	if ( l_siglen > sizeof(l_pdu->r_hdr.magic) )						/* may exceed a short literal	*/
 		return	STS$K_ERROR;
 
 	memset(&l_pdu->r_hdr, 0, sizeof(AVPROTO_HDR));
@@ -281,7 +285,8 @@ unsigned char	l_sigbuf[sizeof(l_pdu->r_hdr.magic)];	/* zero-padded copy of a_sig
 	if ( !a_sig )
 		return	STS$K_ERROR;
 
-	if ( (l_len = strnlen((const char *) a_sig, sizeof(l_pdu->r_hdr.magic) + 1)) > sizeof(l_pdu->r_hdr.magic) )
+	for ( l_len = 0; (l_len <= sizeof(l_pdu->r_hdr.magic)) && a_sig[l_len]; l_len++ ) {}	/* not strnlen: see __tlv$hset	*/
+	if ( l_len > sizeof(l_pdu->r_hdr.magic) )
 		return	STS$K_ERROR;
 
 	/* Compare against a zero-padded copy of the signature so that a caller may
