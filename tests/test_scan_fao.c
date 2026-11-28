@@ -10,7 +10,10 @@
 **	Groups: unsigned, signed, hex/octal/arrays, blanks/literals/line ends, the !%# comment, the
 **	case of literals, strings, addresses (the IPv6 parser against inet_pton() too), control-string
 **	and parameter errors, realistic lines, the call sites of the design, the macros and the typed
-**	wrappers, the condition values, a compiled program shared by threads.
+**	wrappers, the condition values, a compiled program shared by threads; 1.9.1: the skip prefix !-,
+**	the word end !., the program in the caller's storage ($SCAN_PROG, __util$scan_fao_nops, FAO$K_PRGOVF).
+**	The compiled form of every case runs from a heap array of exactly the elements __util$scan_fao_nops()
+**	counts: a write past the capacity is an AddressSanitizer error too.
 **
 **  MODULE:  test_scan_fao.c
 **
@@ -54,6 +57,7 @@ static const char *t_sts (int s)
 		case FAO$K_TOOLONG:	return "TOOLONG";
 		case FAO$K_BADDIR:	return "BADDIR";
 		case FAO$K_NOPRM:	return "NOPRM";
+		case FAO$K_PRGOVF:	return "PRGOVF";
 		default:		return "?";
 		}
 }
@@ -61,22 +65,34 @@ static const char *t_sts (int s)
 /* Run both forms on an exact-size copy of a_txt (a_len bytes); return the interpreter's status, check the two agree */
 static int t_scan (int a_line, const char *a_ctl, const char *a_txt, size_t a_len, size_t *a_pos, const fao_prm_t *a_prm, int a_n)
 {
-size_t	l_p1 = 99999, l_p2 = 99999, l_cp = 0;
+size_t	l_p1 = 99999, l_p2 = 99999, l_cp = 0, l_np = 88888;
 char	*l_buf = malloc (a_len ? a_len : 1);
-int	l_s1, l_s2;
-SCAN$PROG l_prog;
+int	l_s1, l_s2, l_sc, l_sn;
+unsigned l_nops = 0;
+SCAN$OP	*l_ops;
+SCAN$PROGHDR l_prog;
 
 	memcpy (l_buf, a_txt, a_len);
 
 	l_s1 = __util$scan_faol (a_ctl, l_buf, a_len, &l_p1, a_prm, a_n);
 
-	if ( 1 & __util$scan_fao_compile (a_ctl, &l_prog, &l_cp) )
+	/* The count first, then a program of exactly that capacity on the heap */
+	l_sn = __util$scan_fao_nops (a_ctl, &l_nops, &l_np);
+	if ( !(1 & l_sn) )				/* A bad control string: room enough, compile must find it too */
+		l_nops = SCAN$K_MAXOPS;
+	l_ops = malloc ((l_nops ? l_nops : 1) * sizeof(SCAN$OP));
+	l_prog.nops = 77; l_prog.cap = (uint16_t) l_nops; l_prog.ops = l_ops;
+
+	if ( 1 & (l_sc = __util$scan_fao_compile (a_ctl, &l_prog, &l_cp)) )
 		l_s2 = __util$scan_fao_runl (&l_prog, l_buf, a_len, &l_p2, a_prm, a_n);
 	else	l_s2 = FAO$K_BADDIR, l_p2 = l_p1;		/* A bad directive: the interpreter may fail later, at it */
 
 	CHECK( (l_s1 == l_s2) && ((l_s1 == FAO$K_BADDIR) || (l_p1 == l_p2)),
 		"line %d: interpreter %s/%zu, compiled %s/%zu for \"%s\"", a_line, t_sts (l_s1), l_p1, t_sts (l_s2), l_p2, a_ctl);
+	CHECK( (1 & l_sn) ? ((l_sc == STS$K_SUCCESS) && (l_prog.nops == l_nops)) : ((l_sc == l_sn) && (l_np == l_cp) && !l_prog.nops),
+		"line %d: nops %s/%u at %zu, compile %s/%u at %zu for \"%s\"", a_line, t_sts (l_sn), l_nops, l_np, t_sts (l_sc), l_prog.nops, l_cp, a_ctl);
 
+	free (l_ops);
 	free (l_buf);
 	*a_pos = l_p1;
 
@@ -481,8 +497,8 @@ static void t_errors (void)
 {
 uint32_t	l;
 size_t		l_pos = 777;
-SCAN$PROG	l_prog;
 int		l_s;
+$SCAN_PROG(l_prog, SCAN$K_MAXOPS);
 
 	printf ("[10] control-string and parameter errors\n");
 	EXPECT ("!", "x", FAO$K_BADDIR, ANY);
@@ -520,13 +536,19 @@ int		l_s;
 	CHECK( l_s == STS$K_SUCCESS, "an empty program matches the empty input");
 
 	{
-	char	l_ctl [SCAN$K_MAXOPS * 4 + 8];
+	char	l_ctl [SCAN$K_MAXOPS * 4 + 8], l_txt [SCAN$K_MAXOPS * 2 + 8];
+	unsigned l_n = 0;
 
 	l_ctl [0] = '\0';
 	for ( int i = 0; i < SCAN$K_MAXOPS; i++ )
 		strcat (l_ctl, "a!_");				/* 2 elements each */
 	l_s = __util$scan_fao_compile (l_ctl, &l_prog, &l_pos);
-	CHECK( (l_s == FAO$K_BADDIR) && (l_pos == SCAN$K_MAXOPS / 2 * 3), "more than SCAN$K_MAXOPS elements: %s at %zu", t_sts (l_s), l_pos);
+	CHECK( (l_s == FAO$K_PRGOVF) && (l_pos == SCAN$K_MAXOPS / 2 * 3) && !l_prog.nops, "more elements than the capacity: %s at %zu", t_sts (l_s), l_pos);
+	CHECK( (1 & __util$scan_fao_nops (l_ctl, &l_n, NULL)) && (l_n == 2 * SCAN$K_MAXOPS), "nops counts past SCAN$K_MAXOPS (%u)", l_n);
+	for ( int i = 0; i < SCAN$K_MAXOPS; i++ )
+		memcpy (l_txt + 2 * i, "a ", 2);
+	l_s = __util$scan_faol (l_ctl, l_txt, 2 * SCAN$K_MAXOPS, &l_pos, NULL, 0);
+	CHECK( l_s == STS$K_SUCCESS, "the interpreter has no limit of elements: %s", t_sts (l_s));
 	l_ctl [SCAN$K_MAXOPS / 2 * 3] = '\0';
 	CHECK( 1 & __util$scan_fao_compile (l_ctl, &l_prog, NULL), "exactly SCAN$K_MAXOPS elements compile");
 	CHECK( l_prog.nops == SCAN$K_MAXOPS, "nops %u", l_prog.nops);
@@ -601,9 +623,9 @@ ASC		asc;
 char		buf [16];
 size_t		n, l_pos;
 fao_desc_t	dsc = $FAO_DESC(buf);
-SCAN$PROG	l_prog;
 int		l_s;
 $ASCDECL(l_in, "12.345");
+$SCAN_PROG(l_prog, 4);
 
 	printf ("[13] the macros and the typed wrappers\n");
 	l_s = $SCAN_FAO ("!UB{1,63}.!UW{1,1023}", "12.345", 6, &l_pos, &b, &w);
@@ -638,8 +660,9 @@ static void t_codes (void)
 static const struct { const char *name; int v; } c [] = {
 	{ "NEGTIM", FAO$K_NEGTIM }, { "BUFOVF", FAO$K_BUFOVF }, { "IVTIME", FAO$K_IVTIME }, { "BADDIR", FAO$K_BADDIR },
 	{ "NOPRM", FAO$K_NOPRM }, { "FLDOVF", FAO$K_FLDOVF }, { "NOMATCH", FAO$K_NOMATCH }, { "BADFLD", FAO$K_BADFLD },
-	{ "RANGE", FAO$K_RANGE }, { "TRAIL", FAO$K_TRAIL }, { "EOS", FAO$K_EOS }, { "TOOLONG", FAO$K_TOOLONG } };
-static const int s_new [6] = { 0x2a, 0x32, 0x3a, 0x42, 0x4a, 0x52 };
+	{ "RANGE", FAO$K_RANGE }, { "TRAIL", FAO$K_TRAIL }, { "EOS", FAO$K_EOS }, { "TOOLONG", FAO$K_TOOLONG },
+	{ "PRGOVF", FAO$K_PRGOVF } };
+static const int s_new [7] = { 0x2a, 0x32, 0x3a, 0x42, 0x4a, 0x52, 0x5a };
 
 	printf ("[14] the condition values\n");
 
@@ -657,9 +680,253 @@ static const int s_new [6] = { 0x2a, 0x32, 0x3a, 0x42, 0x4a, 0x52 };
 			CHECK( c[i].v != c[j].v, "%s == %s", c[i].name, c[j].name);
 }
 
+/* ------------------------------------------------------------------------------------------------------------ */
+/* 1.9.1 */
+
+static void t_skip (void)
+{
+uint8_t		b;
+uint16_t	w;
+uint32_t	l, la [4];
+char		buf [8];
+size_t		n;
+ASC		asc;
+static const char	s_hex32 [] = "0123456789abcdef0123456789ABCDEF";
+
+	printf ("[16] the skip prefix !- : the field checked in full, no destination\n");
+	EXPECT ("!-UL", "5", STS$K_SUCCESS, 1);					/* no parameter at all */
+	EXPECT ("!-UL.!UL", "1.2", STS$K_SUCCESS, 3, P(&l));		CHECK( l == 2, "the parameter goes to the next field");
+	EXPECT ("!-UB", "256", FAO$K_RANGE, 0);				/* the type's range */
+	EXPECT ("!-UB{1,9}", "10", FAO$K_RANGE, 0);			/* the limits */
+	EXPECT ("!-2UB", "1", FAO$K_EOS, 1);				/* the width */
+	EXPECT ("!-2UB", "1x", FAO$K_BADFLD, 1);
+	EXPECT ("!-SL", "-7", STS$K_SUCCESS, 2);
+	EXPECT ("!-SB", "-129", FAO$K_RANGE, 0);
+	EXPECT ("!-XQ", "10000000000000000", FAO$K_RANGE, 0);
+	EXPECT ("!-UL{#,#}", "5", STS$K_SUCCESS, 1, 1, 9);		/* the limits are values: still taken */
+	EXPECT ("!-UL{#,#}", "10", FAO$K_RANGE, 0, 1, 9);
+	EXPECT ("!-UL{#,#}", "5", FAO$K_NOPRM, 0, 1);
+	EXPECT ("!-UB{#,#}", "5", FAO$K_BADDIR, ANY, 0, 300);		/* checked as for a real field */
+	EXPECT ("!-2XB[#]!UB", "0a0b7", STS$K_SUCCESS, 5, 2, P(&b));	CHECK( b == 7, "[#] count taken, no array");
+	EXPECT ("!-2XB[#]", "0a0b", FAO$K_BADDIR, ANY, 0);
+	EXPECT ("!-8XL[4]", s_hex32, STS$K_SUCCESS, 32);
+	EXPECTN ("!-8XL[4]", s_hex32, 31, FAO$K_EOS, 31);
+	EXPECT ("!-8XL[4]:!8XL[4]", "0123456789abcdef0123456789ABCDEF:00000001000000020000000300000004", STS$K_SUCCESS, 65, P(la));
+	CHECK( (la[0] == 1) && (la[3] == 4), "the array after a skipped one");
+	{
+	char	l_long [300];
+
+	memset (l_long, 'a', 255); l_long [255] = '\0';
+	EXPECT ("!-AC", l_long, FAO$K_TOOLONG, 0);			/* the ASC capacity, without an ASC */
+	}
+	EXPECT ("!-AC", "ab", STS$K_SUCCESS, 2);
+	EXPECT ("!-AC:!UW", "host:80", STS$K_SUCCESS, 7, P(&w));	CHECK( w == 80, "a skipped string stops at the literal");
+	EXPECT ("!AC:!-UW", "host:80", STS$K_SUCCESS, 7, P(&asc));	CHECK( (asc.len == 4) && !memcmp (asc.sts, "host", 5), "a string before a skipped field");
+	EXPECT ("!-AZ", "abc", FAO$K_TOOLONG, 0, 3);			/* the capacity is a value: taken */
+	EXPECT ("!-AZ", "abc", STS$K_SUCCESS, 3, 4);
+	EXPECT ("!-AZ", "abc", FAO$K_NOPRM, 0);
+	n = 99;
+	EXPECT ("!-AD=!UB", "abc=5", STS$K_SUCCESS, 5, 4, P(&b));	CHECK( (b == 5) && (n == 99), "!-AD takes the capacity only");
+	EXPECT ("!-AS", "12345", STS$K_SUCCESS, 5);			/* no descriptor, no capacity */
+	EXPECT ("!-4AC", "AB D", STS$K_SUCCESS, 4);
+	EXPECT ("!-4AC", "AB", FAO$K_EOS, 2);
+	EXPECT ("!-%I/!UB", "1.2.3.4/8", STS$K_SUCCESS, 9, P(&b));	CHECK( b == 8, "!-%%I");
+	EXPECT ("!-%I", "1.2.3", FAO$K_EOS, 5);
+	EXPECT ("!-%I", "01.2.3.4", FAO$K_BADFLD, 0);
+	EXPECT ("!-%M", "08:00:2b:e5:44:02", STS$K_SUCCESS, 17);
+	EXPECT ("!-%M", "08:00:2b:e5:44:023", FAO$K_BADFLD, 17);
+	EXPECT ("[!-%6]:!UW", "[::1]:53", STS$K_SUCCESS, 8, P(&w));	CHECK( w == 53, "!-%%6");
+	EXPECT ("!-%6", "fe80:::1", FAO$K_BADFLD, 0);
+	EXPECT ("!-%U", "123e4567-e89b-12d3-a456-426614174000", STS$K_SUCCESS, 36);
+
+	/* Not on what is not a field, and only right after the '!' */
+	EXPECT ("!-", "", FAO$K_BADDIR, ANY);
+	EXPECT ("!-!", "!", FAO$K_BADDIR, ANY);
+	EXPECT ("!-*x", "x", FAO$K_BADDIR, ANY);
+	EXPECT ("!-3*x", "xxx", FAO$K_BADDIR, ANY);
+	EXPECT ("!-_", " ", FAO$K_BADDIR, ANY);
+	EXPECT ("!-0_", "", FAO$K_BADDIR, ANY);
+	EXPECT ("!-/", "", FAO$K_BADDIR, ANY);
+	EXPECT ("!-+", "", FAO$K_BADDIR, ANY);
+	EXPECT ("!-.", "", FAO$K_BADDIR, ANY);
+	EXPECT ("!-%#", "", FAO$K_BADDIR, ANY);
+	EXPECT ("!-%", "", FAO$K_BADDIR, ANY);
+	EXPECT ("!--UL", "1", FAO$K_BADDIR, ANY);
+	EXPECT ("!2-UL", "1", FAO$K_BADDIR, ANY);			/* the width follows the prefix: !-2UL */
+	EXPECT ("!-0UL", "1", FAO$K_BADDIR, ANY);
+	EXPECT ("!-UX", "1", FAO$K_BADDIR, ANY);
+	EXPECT ("!3*-!UB", "---5", STS$K_SUCCESS, 4, P(&b));		/* '-' as the c of !n*c is still a character */
+
+	/* A dry run with !- gives the status of the real one */
+	EXPECT ("!-AZ", "ab", FAO$K_TOOLONG, 0, 2);
+	EXPECT ("!AZ", "ab", FAO$K_TOOLONG, 0, 2, P(buf));
+
+	/* /proc/net/tcp with the unused fields skipped: 9 parameters, not 14 */
+	{
+	uint32_t lia, ria, txq, rxq, uid; uint16_t lpn, rpn; uint8_t st; uint64_t ino;
+	static const char s_tcp [] = "   0: 0100007F:0277 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 22897 1 0000000000000000 100 0 0 10 0";
+
+	EXPECT ("!0_!-UL: !8XL:!4XW !8XL:!4XW !2XB !8XL:!8XL !-2XB:!-XQ !-8XL!_!UL!_!-SL !UQ!.!+", s_tcp, STS$K_SUCCESS, ANY,
+		P(&lia), P(&lpn), P(&ria), P(&rpn), P(&st), P(&txq), P(&rxq), P(&uid), P(&ino));
+	CHECK( (lia == 0x0100007F) && (lpn == 0x277) && (st == 0x0A) && (ino == 22897) && (uid == 0), "/proc/net/tcp with !-");
+	}
+}
+
+static void t_bound (void)
+{
+uint64_t	q;
+uint32_t	l;
+ASC		a1, a2;
+
+	printf ("[17] the word end !. : blanks, or a line end or the end of the input ahead\n");
+	EXPECT ("!UQ!.!+", "123 abc", STS$K_SUCCESS, 4, P(&q));	CHECK( q == 123, "!. after a number");
+	EXPECT ("!UQ!.!+", "123", STS$K_SUCCESS, 3, P(&q));		/* the end of the input */
+	EXPECT ("!UQ!.!+", "123abc", FAO$K_NOMATCH, 3, P(&q));		/* !+ alone took it */
+	EXPECT ("!UQ!+", "123abc", STS$K_SUCCESS, 3, P(&q));		/* as it was: no word end */
+	EXPECT ("!UQ!.!+", "123\n", STS$K_SUCCESS, 3, P(&q));		/* a line end: left in place */
+	EXPECT ("!UQ!.!+", "123\r\n", STS$K_SUCCESS, 3, P(&q));
+	EXPECT ("!UQ!.!+", "123 \t x", STS$K_SUCCESS, 6, P(&q));	/* every blank taken */
+	EXPECT ("!UQ!_!+", "123", FAO$K_EOS, 3, P(&q));		/* the case !. is for: !_ wants a blank */
+	EXPECT ("!UQ!.", "123  ", STS$K_SUCCESS, 5, P(&q));
+	EXPECT ("!UQ!.", "123\n", FAO$K_TRAIL, 3, P(&q));		/* the line end is not taken ... */
+	EXPECT ("!UQ!.!/", "123\n", STS$K_SUCCESS, 4, P(&q));		/* ... !/ takes it */
+	EXPECT ("!UQ!.!/", "123 \r\n", STS$K_SUCCESS, 6, P(&q));
+	EXPECT ("!UQ!.!/", "123", STS$K_SUCCESS, 3, P(&q));
+	EXPECT ("!UQ!.!%#", "123 # c", STS$K_SUCCESS, 7, P(&q));
+	EXPECT ("!UQ!.!%#", "123# c", FAO$K_NOMATCH, 3, P(&q));	/* '#' is not a word end */
+	EXPECT ("!UL!.!UL", "1 2", STS$K_SUCCESS, 3, P(&l), P(&l));
+	EXPECT ("!UL!.!UL", "1\n2", FAO$K_BADFLD, 1, P(&l), P(&l));
+	EXPECTN ("!UL!.", "5\0", 2, FAO$K_NOMATCH, 1, P(&l));		/* a NUL is not a word end */
+	EXPECT ("!UL!.", "5\rx", FAO$K_TRAIL, 1, P(&l));		/* a CR is left for !/ to judge */
+	EXPECT ("!.", "", STS$K_SUCCESS, 0);
+	EXPECT ("!.", "x", FAO$K_NOMATCH, 0);
+	EXPECT ("!.!.", "  ", STS$K_SUCCESS, 2);
+	EXPECT ("!AC!.!AC", "ab cd", STS$K_SUCCESS, 5, P(&a1), P(&a2));	CHECK( (a1.len == 2) && (a2.len == 2), "!AC!.!AC");
+	EXPECT ("!AC!.", "ab", STS$K_SUCCESS, 2, P(&a1));
+	/* The table of the reference manual, 3.3.6 */
+	EXPECT ("!UQ!_!+", "123 abc", STS$K_SUCCESS, 4, P(&q));
+	EXPECT ("!UQ!_!+", "123\n", FAO$K_NOMATCH, 3, P(&q));
+	EXPECT ("!UQ!_!+", "123abc", FAO$K_NOMATCH, 3, P(&q));
+	EXPECT ("!UQ!.!/", "123 abc", FAO$K_NOMATCH, 4, P(&q));
+	EXPECT ("!UQ!.!/", "123abc", FAO$K_NOMATCH, 3, P(&q));
+	EXPECT ("!UQ!+", "123\n", STS$K_SUCCESS, 3, P(&q));
+	EXPECT ("!2.", "", FAO$K_BADDIR, ANY);
+	EXPECT ("!0.", "", FAO$K_BADDIR, ANY);
+	EXPECT ("a.b", "a.b", STS$K_SUCCESS, 3);			/* a '.' of the text is still a literal */
+	EXPECT ("!UB.!UB", "1.2", STS$K_SUCCESS, 3, P(&a1), P(&a1));
+}
+
+$SCAN_PROG_STATIC(s_fileprog, 3);			/* file scope, static (the macro is a declaration) */
+$SCAN_PROG(g_extprog, 2);					/* file scope, external */
+
+static void t_prog (void)
+{
+$SCAN_PROG_STATIC(l_sprog, 2);
+SCAN$OP		l_own [5];
+SCAN$PROGHDR	l_init = $SCAN_PROG_INIT(l_own), l_zero = { 0, 0, NULL }, l_bad = { 0, 5, NULL };
+size_t		l_pos;
+unsigned	l_n;
+uint8_t		b;
+uint16_t	w;
+int		l_s;
+$SCAN_PROG(l_prog, 2);
+
+	printf ("[18] the program in the caller's storage\n");
+	printf ("    sizeof(SCAN$OP) %zu, sizeof(SCAN$PROGHDR) %zu\n", sizeof(SCAN$OP), sizeof(SCAN$PROGHDR));
+	CHECK( sizeof(SCAN$OP) == 24, "SCAN$OP is %zu bytes", sizeof(SCAN$OP));
+	CHECK( sizeof(SCAN$PROGHDR) <= 16, "SCAN$PROGHDR is %zu bytes", sizeof(SCAN$PROGHDR));
+	CHECK( (l_prog.cap == 2) && (l_sprog.cap == 2) && (s_fileprog.cap == 3) && (g_extprog.cap == 2) && (l_init.cap == 5), "the capacities");
+
+	/* The count of elements */
+	CHECK( (1 & __util$scan_fao_nops ("a!_b", &l_n, NULL)) && (l_n == 3), "nops a!_b = 3 (%u)", l_n);
+	CHECK( (1 & __util$scan_fao_nops ("", &l_n, NULL)) && (l_n == 0), "nops of \"\" = 0");
+	CHECK( (1 & __util$scan_fao_nops ("!UB{1,63}.!UW{1,1023}", &l_n, NULL)) && (l_n == 3), "nops netid = 3 (%u)", l_n);
+	l_pos = 0;
+	CHECK( (__util$scan_fao_nops ("x!Q", &l_n, &l_pos) == FAO$K_BADDIR) && (l_pos == 1), "nops: BADDIR at 1 (%zu)", l_pos);
+	CHECK( (__util$scan_fao_nops ("!+x", &l_n, &l_pos) == FAO$K_BADDIR) && (l_pos == 0), "nops: !+ not at the end");
+	CHECK( __util$scan_fao_nops (NULL, &l_n, NULL) == STS$K_ERROR, "nops: NULL control string");
+	CHECK( __util$scan_fao_nops ("x", NULL, NULL) == STS$K_ERROR, "nops: NULL count");
+
+	/* Exactly the capacity, one more */
+	CHECK( (1 & __util$scan_fao_compile ("a!_", &l_prog, NULL)) && (l_prog.nops == 2), "2 elements into 2");
+	l_pos = 0;
+	l_s = __util$scan_fao_compile ("a!_b", &l_prog, &l_pos);
+	CHECK( (l_s == FAO$K_PRGOVF) && (l_pos == 3) && !l_prog.nops, "3 elements into 2: %s at %zu, nops %u", t_sts (l_s), l_pos, l_prog.nops);
+	CHECK( __util$scan_fao_runl (&l_prog, "", 0, &l_pos, NULL, 0) == STS$K_SUCCESS, "the program left empty");
+	l_s = __util$scan_fao_compile ("a!Qb", &l_prog, &l_pos);
+	CHECK( (l_s == FAO$K_BADDIR) && (l_pos == 1), "a bad directive within the capacity: BADDIR at 1");
+	l_s = __util$scan_fao_compile ("a!_b!Q", &l_prog, &l_pos);
+	CHECK( (l_s == FAO$K_PRGOVF) && (l_pos == 3), "the program is full before the bad directive: PRGOVF at 3");
+
+	/* Every declaration form runs */
+	CHECK( 1 & __util$scan_fao_compile ("!UB{1,63}.!UW{1,1023}", &s_fileprog, NULL), "file-scope static");
+	CHECK( (1 & $SCAN_FAO_RUN (&s_fileprog, "7.8", 3, &l_pos, $U8(&b), $U16(&w))) && (b == 7) && (w == 8), "run file-scope static");
+	CHECK( 1 & __util$scan_fao_compile ("!UB!_", &g_extprog, NULL), "file-scope external");
+	CHECK( (1 & $SCAN_FAO_RUN (&g_extprog, "9 ", 2, &l_pos, $U8(&b))) && (b == 9), "run file-scope external");
+	CHECK( 1 & __util$scan_fao_compile ("!-1UB!UB", &l_sprog, NULL), "function static");
+	CHECK( (1 & $SCAN_FAO_RUN (&l_sprog, "123", 3, &l_pos, $U8(&b))) && (b == 23), "run function static (!-1UB!UB on 123)");
+	CHECK( 1 & __util$scan_fao_compile ("!UB{1,63}.!UW{1,1023}!.", &l_init, NULL), "$SCAN_PROG_INIT");
+	CHECK( (1 & $SCAN_FAO_RUN (&l_init, "1.2 ", 4, &l_pos, $U8(&b), $U16(&w))) && (b == 1) && (w == 2), "run $SCAN_PROG_INIT");
+
+	/* A header without an array */
+	l_s = __util$scan_fao_compile ("x", &l_zero, &l_pos);
+	CHECK( (l_s == FAO$K_PRGOVF) && (l_pos == 0), "a zeroed SCAN$PROGHDR: PRGOVF at 0 (%s)", t_sts (l_s));
+	CHECK( __util$scan_fao_compile ("", &l_zero, &l_pos) == STS$K_SUCCESS, "a zeroed SCAN$PROGHDR holds the empty control string");
+	CHECK( __util$scan_fao_runl (&l_zero, "", 0, &l_pos, NULL, 0) == STS$K_SUCCESS, "and runs it");
+	CHECK( __util$scan_fao_compile ("x", &l_bad, &l_pos) == STS$K_ERROR, "a capacity without an array: ERROR");
+
+	/* A program inside a structure: the forms of the reference manual, 3.3.11 */
+	{
+	typedef struct parser_t
+	{
+		SCAN$OP		ops [3];
+		SCAN$PROGHDR	prog;
+	} PARSER;
+
+	static	PARSER	s_parser = { .prog = $SCAN_PROG_INIT(s_parser.ops) };
+	PARSER		l_parser;
+
+	l_parser.prog = (SCAN$PROGHDR) $SCAN_PROG_INIT(l_parser.ops);
+	CHECK( (s_parser.prog.cap == 3) && (s_parser.prog.ops == s_parser.ops) && (l_parser.prog.cap == 3) && (l_parser.prog.ops == l_parser.ops),
+		"a SCAN$PROGHDR in a structure, static and automatic");
+	CHECK( (1 & __util$scan_fao_compile ("!UB{1,63}.!UW{1,1023}", &s_parser.prog, NULL)) && (1 & __util$scan_fao_compile ("!UB!.", &l_parser.prog, NULL)),
+		"compile into them");
+	CHECK( (1 & $SCAN_FAO_RUN (&s_parser.prog, "5.6", 3, &l_pos, $U8(&b), $U16(&w))) && (b == 5) && (w == 6), "run the static one");
+	CHECK( (1 & $SCAN_FAO_RUN (&l_parser.prog, "4 ", 2, &l_pos, $U8(&b))) && (b == 4), "run the automatic one");
+	}
+
+	/* Past the 16 bits of cap: 65536 elements are PRGOVF for the count and for a full program alike */
+	{
+	char		*l_big = malloc (3 * 32768 + 1);
+	SCAN$OP		*l_ops = malloc (SCAN$K_MAXCAP * sizeof(SCAN$OP));
+	SCAN$PROGHDR	l_hdr = { 0, SCAN$K_MAXCAP, l_ops };
+
+	for ( int i = 0; i < 32768; i++ )
+		memcpy (l_big + 3 * i, "a!_", 3);
+	l_big [3 * 32768] = '\0';
+	l_pos = 0;
+	l_s = __util$scan_fao_nops (l_big, &l_n, &l_pos);
+	CHECK( (l_s == FAO$K_PRGOVF) && (l_pos == 3 * 32767 + 1), "nops: 65536 elements: %s at %zu", t_sts (l_s), l_pos);
+	l_pos = 0;
+	l_s = __util$scan_fao_compile (l_big, &l_hdr, &l_pos);
+	CHECK( (l_s == FAO$K_PRGOVF) && (l_pos == 3 * 32767 + 1) && !l_hdr.nops, "compile: 65536 elements into 65535: %s at %zu", t_sts (l_s), l_pos);
+	l_big [3 * 32767 + 1] = '\0';				/* 65535 elements */
+	CHECK( (1 & __util$scan_fao_nops (l_big, &l_n, NULL)) && (l_n == SCAN$K_MAXCAP), "nops: 65535 elements (%u)", l_n);
+	CHECK( (1 & __util$scan_fao_compile (l_big, &l_hdr, NULL)) && (l_hdr.nops == SCAN$K_MAXCAP), "compile: 65535 elements fit");
+	free (l_ops);
+	free (l_big);
+	}
+
+	/* A damaged header is refused by the run */
+	l_prog.nops = 3;
+	CHECK( __util$scan_fao_runl (&l_prog, "", 0, &l_pos, NULL, 0) == STS$K_ERROR, "run: nops past cap");
+	l_bad.nops = 1;
+	CHECK( __util$scan_fao_runl (&l_bad, "", 0, &l_pos, NULL, 0) == STS$K_ERROR, "run: no array");
+}
+
 #ifndef	_WIN32
 /* One compiled program, read by several threads at once (run it under TSan to see that nothing is written) */
-static SCAN$PROG	g_prog;
+$SCAN_PROG_STATIC(g_prog, 8);
 
 static void *t_thread (void *a_arg)
 {
@@ -716,6 +983,9 @@ int	main (void)
 	t_lines ();
 	t_macros ();
 	t_codes ();
+	t_skip ();
+	t_bound ();
+	t_prog ();
 #ifndef	_WIN32
 	t_threads ();
 #endif

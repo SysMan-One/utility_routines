@@ -322,7 +322,7 @@ char		l_big [5000];
 	memset(l_big, 'x', sizeof(l_big) - 1);
 	l_big[sizeof(l_big) - 1] = '\0';
 	s_logreset();
-	__util$log_fao("FMK", STS$K_INFO, "!AZ", 1, (fao_prm_t) l_big);
+	__util$log_fao("FMK", STS$K_INFO, "!AZ", 1, (fao_prm_t) (uintptr_t) l_big);
 	l_t = s_logtext();
 	CHECK( strstr(l_t, "xxx") && strstr(l_t, " [FAO BUFOVF]\n") && (strlen(l_t) < 2100), "log_fao: a text longer than the record - cut, the marker still fits (%zu)", strlen(l_t));
 

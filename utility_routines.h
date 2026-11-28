@@ -76,6 +76,11 @@
 **	26-NOV-2026	RRL	1.8.1 : Darwin (macOS, iOS): __gettid() through pthread_threadid_np() (syscall() is deprecated there),
 **				s___time() falls back to CLOCK_REALTIME where there is no CLOCK_REALTIME_COARSE.
 **
+**	28-NOV-2026	RRL	1.9.1 : FAO$_C() casts a pointer through uintptr_t (FAO$_SEL), an integer plainly as before
+**				(TheWorks 48-92): no -Wpointer-to-int-cast on a 32-bit target.  There a pointer at or
+**				above 0x80000000 is now zero-extended to 64 bits, no longer sign-extended; C++ and
+**				non-GNU C keep the plain cast.
+**
 */
 
 #if _WIN32
@@ -488,8 +493,28 @@ unsigned	__util$out	(char *fmt, ...);
 /*
 **  $PUTMSG_FAO()/$LOG_FAO() cast each parameter to fao_prm_t themselves (the parameters travel through
 **  varargs and are read as 64-bit values) and count them with FAO$_NARG(): write them plain.
+**
+**  FAO$_C() takes any expression; FAO$_SEL() makes its choice.  A pointer (an array, a function, a
+**  string literal) goes through uintptr_t: a plain cast to the 64-bit fao_prm_t is -Wpointer-to-int-cast
+**  on a 32-bit target.  Anything else gets the plain cast, so an integer of any width is neither
+**  truncated nor changes its sign extension (int -1 -> 0xFFFFFFFFFFFFFFFF, as always).
+**  __builtin_classify_type() == 5 is GCC's (and Clang's) pointer_type_class.
+**
+**  One value does change on a 32-bit target: the plain cast sign-extended a pointer (GCC documents it),
+**  uintptr_t zero-extends it, so a pointer 0xBFFF1234 printed by !XQ is now 00000000BFFF1234, no longer
+**  FFFFFFFFBFFF1234.  Harmless: the string directives take the low 32 bits back, !XL/!UL read 32 bits.
+**
+**  The argument appears three times in the expansion; only one copy is evaluated, but an argument that
+**  defines a label (a statement expression with a local label) no longer compiles: duplicate label.
+**
+**  C++ (where a pointer to a wider integer is a valid cast) and a non-GNU C compiler keep the plain cast.
 */
-#define	FAO$_C(x)	, ((fao_prm_t)(x))
+#if	defined(__GNUC__) && !defined(__cplusplus)
+#define	FAO$_SEL(x)	__builtin_choose_expr(__builtin_classify_type(x) == 5, (uintptr_t)(x), (x))
+#else
+#define	FAO$_SEL(x)	(x)
+#endif
+#define	FAO$_C(x)	, ((fao_prm_t) FAO$_SEL(x))
 #define	FAO$_E0()
 #define	FAO$_E1(a)	FAO$_C(a)
 #define	FAO$_E2(a,b)	FAO$_C(a) FAO$_C(b)

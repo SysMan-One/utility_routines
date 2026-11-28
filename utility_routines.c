@@ -1,6 +1,6 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-34ECO03"
-#define	__REV__		"1.34.3"
+#define	__IDENT__	"V.01-34ECO04"
+#define	__REV__		"1.34.4"
 
 
 /*
@@ -103,6 +103,9 @@
 **				all the threads - records got the tid of the first thread which had logged, the cached date-time string could tear.
 **	26-NOV-2026	RRL	V.01-34ECO03 : 1.8.1 : Darwin (macOS, iOS): the thread id of the log prefix through __gettid() - pthread_threadid_np(), not the deprecated
 **				syscall(SYS_thread_selfid).
+**	28-NOV-2026	CLD	V.01-34ECO04 : 1.9.1 : __util$getmsg() hands bsearch() a key of the type s_msgcmp() reads - an EMSG_RECORD with only
+**				.sts set - instead of the address of the 4-octet <sts> read as an EMSG_RECORD (Clang UBSan: "insufficient space for
+**				an object of type EMSG_RECORD", test_putmsg_fao, test_log_misc).  The order and the severity-independent lookup are unchanged.
 */
 
 
@@ -373,7 +376,7 @@ unsigned	__util$getmsg	(unsigned sts, EMSG_RECORD **outmsg )
 {
 unsigned	facno;
 EMSG_RECORD_DESC *msgdsc;
-EMSG_RECORD *msgrec;
+EMSG_RECORD *msgrec, l_key;
 
 	/* At first level we try to find the message records descriptor by using facility number */
 	facno = $FAC(sts);
@@ -387,7 +390,9 @@ EMSG_RECORD *msgrec;
 	/* We found message records descriptor for the facility,
 	 * so we can try to find the message record with the given <msgno>
 	 */
-	if ( !(msgrec = bsearch(&sts, msgdsc->msgrec, msgdsc->msgnr, sizeof(EMSG_RECORD), s_msgcmp)) )
+	l_key.sts = (int) sts;			/* The only field s_msgcmp() reads: the key must be an EMSG_RECORD, not the bare <sts> */
+
+	if ( !(msgrec = bsearch(&l_key, msgdsc->msgrec, msgdsc->msgnr, sizeof(EMSG_RECORD), s_msgcmp)) )
 		return	STS$K_ERROR;		/* RNF */
 
 	*outmsg = msgrec;

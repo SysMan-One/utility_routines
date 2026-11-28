@@ -14,9 +14,16 @@
 **
 **  CREATION DATE:  24-JUL-2026
 **
-**  IDENT:	X.01-06		REV: 1.6.0
+**  IDENT:	X.01-07		REV: 1.7.0
 **
 **  MODIFICATION HISTORY:
+**
+**	X.01-07		28-NOV-2026	RRL
+**		StarLet 1.9.1: SCAN$PROG is replaced by SCAN$PROGHDR, a header (nops, cap, ops) over an
+**		array of SCAN$OP that the caller provides - $SCAN_PROG, $SCAN_PROG_STATIC, $SCAN_PROG_INIT
+**		declare it; SCAN$PROG is now a macro that makes any 1.9.0 use a compile error naming the
+**		cure; a capacity outside 1..65535 is a compile error ($SCAN_PROG_CHECK, SCAN$K_MAXCAP).  SCAN$OP 40 -> 24 bytes (a
+**		union of the literal and the limits).  __util$scan_fao_nops(); FAO$K_PRGOVF (0x5a).
 **
 **	X.01-06		28-NOV-2026	RRL
 **		StarLet 1.9.0: $SCAN_FAO - the parsing counterpart of $FAO (scanfao.c): __util$scan_faol/c,
@@ -82,7 +89,7 @@ extern "C" {
 #define	FAO$K_FLDOVF	0x22	/* !n<...!> field text longer than FAO$K_FLDBUF, cut */
 
 /*
-**  Completion codes of $SCAN_FAO (1.9.0): message numbers 5..10, severity ERROR.  FAO$K_BADDIR (a
+**  Completion codes of $SCAN_FAO (1.9.0): message numbers 5..10, severity ERROR; 11 since 1.9.1.  FAO$K_BADDIR (a
 **  bad control string) and FAO$K_NOPRM (too few parameters) are shared with $FAO.
 */
 #define	FAO$K_NOMATCH	0x2a	/* A literal, a blank or a line end of the control string is not in the input	*/
@@ -91,6 +98,7 @@ extern "C" {
 #define	FAO$K_TRAIL	0x42	/* The control string ended, the input did not (no !+ at the end)		*/
 #define	FAO$K_EOS	0x4a	/* The input ended, the control string did not					*/
 #define	FAO$K_TOOLONG	0x52	/* A string field is longer than its destination				*/
+#define	FAO$K_PRGOVF	0x5a	/* (1.9.1) The control string needs more elements than the SCAN$PROGHDR holds	*/
 
 /*
 **  Limits
@@ -168,32 +176,75 @@ int	__util$faoc	(const char *a_ctlstr, unsigned short *a_outlen,
 **  input consumed; literal text matches ASCII letters in either case.  Returns a condition value and
 **  the offset where the scan stopped.  The directives: scanfao.c and the reference manual.
 */
-#define	SCAN$K_MAXOPS	48	/* Directives and literal runs in one compiled control string		*/
+#define	SCAN$K_MAXOPS	48	/* A convenient capacity of a compiled program: $SCAN_PROG(name, SCAN$K_MAXOPS)	*/
 #define	SCAN$K_MAXRPT	256	/* Largest [n] repetition (elements)					*/
 
 /*
-**  One compiled element of a control string; the fields are private to scanfao.c.  Built by
-**  __util$scan_fao_compile(), read-only afterwards: a compiled program may be shared by threads.
+**  One compiled element of a control string, 24 bytes (40 in 1.9.0); the fields are private to scanfao.c.
+**  A literal (or !n*c, !n_) and the limits of a number never meet in one element: they share a union.
 */
 typedef struct scan_op_t
 {
 	uint8_t		code;		/* The kind of the element						*/
 	uint8_t		size;		/* 1, 2, 4, 8 - the size of a number's destination			*/
-	uint8_t		flags;		/* Modifiers given: {lo,hi}, {#,#}, [#]					*/
+	uint8_t		flags;		/* Modifiers given: {lo,hi}, {#,#}, [#], the skip prefix "!-"		*/
 	uint8_t		stop;		/* A string field without width also stops at this byte (0 - none)	*/
 	uint16_t	width;		/* Exact digit/byte count, 0 - free					*/
 	uint16_t	rpt;		/* [n] repetition, 1 - none						*/
-	uint16_t	litlen;		/* A literal: its length; !n*c: n					*/
-	char		chr;		/* !n*c: the character							*/
-	const char	*lit;		/* A literal run inside the control string				*/
-	uint64_t	lo, hi;		/* Limits (int64_t bits for a signed field)				*/
+	union	{
+		struct	{
+			const char	*lit;	/* A literal run inside the control string			*/
+			uint16_t	len;	/* A literal: its length; !n*c, !n_: n				*/
+			char		chr;	/* !n*c: the character						*/
+			} t;
+		struct	{
+			uint64_t	lo, hi;	/* Limits of a number (int64_t bits for a signed field)		*/
+			} n;
+		} u;
 } SCAN$OP;
 
-typedef struct scan_prog_t
+/*
+**  A compiled program: a small header over an array of SCAN$OP that the caller provides (1.9.1; in 1.9.0
+**  the type was SCAN$PROG, with the array inside, 1,928 bytes whatever the control string).  Declare both
+**  with $SCAN_PROG or $SCAN_PROG_STATIC, or set the header with $SCAN_PROG_INIT over an array of your own.
+**  __util$scan_fao_nops() tells how many elements a control string needs.  Built by
+**  __util$scan_fao_compile(), read-only afterwards: it may be shared by threads.
+**
+**  The type has a new name on purpose: a 1.9.0 "SCAN$PROG l_prog;" would compile against this header and
+**  leave ops and cap uninitialized, so SCAN$PROG is gone and any use of it is a compile error that names
+**  the cure.  The capacity is 1 to 65535 elements (cap is 16 bits): more is a compile error too.
+*/
+typedef struct scan_proghdr_t
 {
-	uint16_t	nops;
-	SCAN$OP		ops [SCAN$K_MAXOPS];
-} SCAN$PROG;
+	uint16_t	nops;		/* Elements in use							*/
+	uint16_t	cap;		/* Elements the array holds						*/
+	SCAN$OP		*ops;		/* The caller's array							*/
+} SCAN$PROGHDR;
+
+#define	SCAN$PROG	SCAN$PROG_was_replaced_in_StarLet_1_9_1__declare_the_program_with_$SCAN_PROG_or_$SCAN_PROG_STATIC
+#define	SCAN$K_MAXCAP	65535	/* The largest capacity of a program (SCAN$PROGHDR.cap is 16 bits)		*/
+
+/*
+**  $SCAN_PROG_CHECK(name, n): a declaration that fails to compile unless 1 <= n <= 65535; C11, C++11, or
+**  before them an enumerator divided by zero (no unused-variable warning, as an extern array would give).
+*/
+#if	defined(__cplusplus) && (__cplusplus >= 201103L)
+#define	$SCAN_PROG_CHECK(name, n)	static_assert( ((n) >= 1) && ((n) <= SCAN$K_MAXCAP), "SCAN$PROGHDR: the capacity must be 1 to 65535 elements")
+#elif	defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
+#define	$SCAN_PROG_CHECK(name, n)	_Static_assert( ((n) >= 1) && ((n) <= SCAN$K_MAXCAP), "SCAN$PROGHDR: the capacity must be 1 to 65535 elements")
+#else
+#define	$SCAN_PROG_CHECK(name, n)	enum { name##$capacity_1_to_65535 = 1 / ( ((n) >= 1) && ((n) <= SCAN$K_MAXCAP) ) }
+#endif
+
+/*
+**  The number of elements of an array, as a uint16_t; an array of more than 65535 is a compile error here
+**  too (a negative array size), so $SCAN_PROG_INIT never truncates the capacity.
+*/
+#define	$SCAN_PROG_NELEM(a)		( (uint16_t) ((sizeof(a) / sizeof((a) [0])) * sizeof(char [((sizeof(a) / sizeof((a) [0])) <= SCAN$K_MAXCAP) ? 1 : -1])) )
+
+#define	$SCAN_PROG_INIT(opsarr)		{ 0, $SCAN_PROG_NELEM(opsarr), (opsarr) }
+#define	$SCAN_PROG(name, nops)		$SCAN_PROG_CHECK(name, nops); SCAN$OP name##$ops [(nops)]; SCAN$PROGHDR name = $SCAN_PROG_INIT(name##$ops)
+#define	$SCAN_PROG_STATIC(name, nops)	$SCAN_PROG_CHECK(name, nops); static SCAN$OP name##$ops [(nops)]; static SCAN$PROGHDR name = $SCAN_PROG_INIT(name##$ops)
 
 int	__util$scan_faol	(const char *a_ctl, const char *a_src, size_t a_srclen, size_t *a_pos,
 				const fao_prm_t *a_prmlst, int a_prmcnt);
@@ -201,12 +252,14 @@ int	__util$scan_faol	(const char *a_ctl, const char *a_src, size_t a_srclen, siz
 int	__util$scan_faoc	(const char *a_ctl, const char *a_src, size_t a_srclen, size_t *a_pos,
 				int a_prmcnt, ...);
 
-int	__util$scan_fao_compile	(const char *a_ctl, SCAN$PROG *a_prog, size_t *a_pos);
+int	__util$scan_fao_compile	(const char *a_ctl, SCAN$PROGHDR *a_prog, size_t *a_pos);
 
-int	__util$scan_fao_runl	(const SCAN$PROG *a_prog, const char *a_src, size_t a_srclen, size_t *a_pos,
+int	__util$scan_fao_nops	(const char *a_ctl, unsigned *a_nops, size_t *a_pos);
+
+int	__util$scan_fao_runl	(const SCAN$PROGHDR *a_prog, const char *a_src, size_t a_srclen, size_t *a_pos,
 				const fao_prm_t *a_prmlst, int a_prmcnt);
 
-int	__util$scan_fao_runc	(const SCAN$PROG *a_prog, const char *a_src, size_t a_srclen, size_t *a_pos,
+int	__util$scan_fao_runc	(const SCAN$PROGHDR *a_prog, const char *a_src, size_t a_srclen, size_t *a_pos,
 				int a_prmcnt, ...);
 
 /*

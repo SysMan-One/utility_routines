@@ -3,9 +3,9 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.9.0
+    Software Version:   STARLET Version 1.9.1
     Operating System:   Linux, Windows, Android
-    Revision/Update:    This manual supersedes the Reference Manual of Version 1.7.1.
+    Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.0.
     Date:               28-NOV-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
@@ -50,6 +50,22 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.9.1
+
+Version 1.9.1 changes the scanner of 1.9.0 after the first program that used it (Section 3.3.11):
+
+- the skip prefix `!-` of a field (`!-UL`, `!-8XL[4]`, `!-AC`, `!-%I`): the field is checked in
+  full and takes no parameter for its destination;
+- the directive `!.`, the end of a word: one or more blanks, or a line end or the end of the input
+  ahead;
+- **an incompatible change:** a compiled program is now a small header, `SCAN$PROGHDR` (the type
+  `SCAN$PROG` is gone), over an array of elements that the caller provides; the macros `$SCAN_PROG`, `$SCAN_PROG_STATIC` and
+  `$SCAN_PROG_INIT` declare it, the new routine `__util$scan_fao_nops` counts the elements a
+  control string needs, and the new condition value `FAO$K_PRGOVF` (0x5A) says that the array is
+  too small. A program declared as `SCAN$PROG name;` in 1.9.0 no longer compiles - on purpose, so
+  that no old declaration runs with an array it does not have - and must be declared again; Section
+  3.3.11 says how. An element, `SCAN$OP`, is 24 bytes instead of 40.
 
 ## Changes in Version 1.9.0
 
@@ -4181,6 +4197,8 @@ needs only `memcpy()`, `memmove()`, `memcmp()` and `memset()`.
 | `__util$scan_faol` | Scan a text by a control string with an array of parameters |
 | `$SCAN_FAO`, `$SCAN_FAO_ASC`, `__util$scan_faoc` | Scan a text with parameters written plain (the macros) or counted (the routine) |
 | `__util$scan_fao_compile` | Decode a scanner control string once into a program |
+| `$SCAN_PROG`, `$SCAN_PROG_STATIC`, `$SCAN_PROG_INIT` | Declare a compiled program and its array of elements |
+| `__util$scan_fao_nops` | Count the elements a scanner control string needs |
 | `__util$scan_fao_runl`, `__util$scan_fao_runc`, `$SCAN_FAO_RUN` | Scan a text by a compiled program |
 | `$U8` ... `$S64`, `$ASCP`, `$CHARP`, `$SIZEP`, `$DSCP` | Typed destinations of the scanner |
 | `__util$gettim` | Return the current binary time |
@@ -4739,7 +4757,9 @@ lines and `/proc` files. It lives in the module `scanfao.c`; its declarations ar
 |---|---|
 | `__util$scan_faol` | Scan a text by a control string, the parameters in an array (the interpreter) |
 | `$SCAN_FAO`, `$SCAN_FAO_ASC`, `__util$scan_faoc` | The same, the parameters written plain (the macros) or counted (the routine) |
-| `__util$scan_fao_compile` | Decode a control string once into a program, `SCAN$PROG` |
+| `__util$scan_fao_compile` | Decode a control string once into a program, `SCAN$PROGHDR` |
+| `$SCAN_PROG`, `$SCAN_PROG_STATIC`, `$SCAN_PROG_INIT` | Declare a program and the array of its elements |
+| `__util$scan_fao_nops` | Count the elements a control string needs: the size of its array |
 | `__util$scan_fao_runl`, `__util$scan_fao_runc`, `$SCAN_FAO_RUN` | Scan a text by a compiled program |
 | `$U8` ... `$S64`, `$ASCP`, `$CHARP`, `$SIZEP`, `$DSCP` | Typed destinations: a wrong pointer type does not compile |
 
@@ -4752,12 +4772,29 @@ an ordinary byte (it stops a string field, see 3.3.4). The control string is zer
 **The parameters** are `fao_prm_t` values, as for FAO. A destination is an address, passed as
 `(fao_prm_t)(uintptr_t) ptr`; the macros do the cast. Some directives take values before their
 destination: the capacity of `!AZ` and `!AD`, the limits of `{#,#}`, the count of `[#]`. A NULL
-destination means "check the field and store nothing", which replaces `%*d` of `sscanf`. Such a dry
+destination means "check the field and store nothing". Such a dry
 run returns what the real run would: a string is checked against its capacity even when it is not
 stored (`!AC` against 254 bytes, `!AZ` and `!AD` against the capacity parameter). `!AD` with a NULL
 buffer still stores the length when its length pointer is not NULL. `!AS` has its capacity in the
 descriptor: a NULL descriptor has none, and only the field is checked; a descriptor whose
 `dsc$a_pointer` is NULL is checked against `dsc$w_length` and gets the length, and nothing is copied.
+
+**Skipping a field: `!-`.** The prefix `-` right after the `!` of a field (`!-UL`, `!-2XB[4]`,
+`!-AC`, `!-%M`) checks the field as fully as without it - the width, the type, the limits, the
+capacity - and takes **no parameter for its destination**. It is the `%*d` of `sscanf`. The
+parameter list gets shorter, and there is no NULL placeholder that a wrong type could hide behind.
+Only the destination goes away; the values that the field takes before its destination are still
+taken: the limits of `{#,#}`, the count of `[#]`, the capacity of `!AZ` and `!AD`. So `!-UL{#,#}`
+takes 2 parameters, `!-2XB[#]` takes 1, `!-AZ` takes 1 (the capacity, which it checks), `!-AD` takes
+1 (the capacity; no buffer, no length), `!-AC` takes none and checks 254 bytes, `!-AS` takes none
+and checks no capacity. The prefix comes before the width: `!-8XL`, not `!8-XL`. It is allowed on
+the numbers, the strings and the address directives; on `!!`, `!n*c`, `!_`, `!/`, `!.`, `!%#` and
+`!+` it is `FAO$K_BADDIR`. A NULL destination still works as before.
+
+```c
+	/* A /proc/net/tcp line: the slot, the timer, the retransmits and the timeout are checked, not kept */
+	"!0_!-UL: !8XL:!4XW !8XL:!4XW !2XB !8XL:!8XL !-2XB:!-XQ !-8XL!_!UL!_!-SL !UQ!.!+"
+```
 
 **The position.** Every routine reports, through `a_pos`, the offset in the input where the scan
 stopped. On success it is the length of the input, or, with `!+`, the start of the rest. On a failure
@@ -4783,8 +4820,9 @@ one have been written already.
 
 **Threads, locale, memory.** The scanner has no static data that changes, uses no locale (the digits
 and the case of letters come from tables of its own), no heap and no `errno`. The only C run-time
-routines it calls are `memcpy`, `memmove`, `memcmp` and `memset`. A compiled `SCAN$PROG` is only read by a
-run, so several threads may share one. The literals of a program point into its control string, so
+routines it calls are `memcpy`, `memmove`, `memcmp` and `memset`. A compiled program (the header `SCAN$PROGHDR`
+and its array of elements, both in the caller's storage) is only read by a run, so several threads
+may share one. The literals of a program point into its control string, so
 the control string must live at least as long as the program; a string literal does.
 
 ### 3.3.2 The Scanner Directives
@@ -4798,6 +4836,7 @@ the control string must live at least as long as the program; a string literal d
 | `!n*c` | Exactly n copies of the character `c` (n defaults to 1; a letter in either case). `!1*{` is a literal `{` right after a number | - |
 | `!_` / `!0_` / `!n_` | At least 1 / 0 / n blanks (space or tab) | - |
 | `!/` | A line end: LF, CR LF, a CR at the end of the input, or the end of the input | - |
+| `!.` | The end of a word (1.9.1): one or more blanks, taken; or a CR, a LF or the end of the input, not taken | - |
 | `!%#` | The tail of a configuration line: blanks, an optional comment from `#` to the line end, then a line end as `!/` | - |
 | `!+` | The end of the control string: the rest of the input belongs to the caller | - |
 | `!nUB !nUW !nUL !nUQ` | Unsigned decimal into 8, 16, 32, 64 bits; `!Z?` is the same | `uint8_t *` ... `uint64_t *` |
@@ -4815,15 +4854,16 @@ the control string must live at least as long as the program; a string literal d
 | `!%M` | MAC: six groups of 2 hex digits, separated by `:` or `-`, the same separator throughout | 6 octets |
 | `!%6` | IPv6 in the text forms of RFC 4291 (the rules of `inet_pton`) | 16 octets |
 | `!%U` | UUID `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` | 16 octets |
+| prefix `!-` | On a number, a string or an address (1.9.1): `!-UL`, `!-8XL[4]`, `!-AC`, `!-%I`. The field is checked in full, nothing is stored (3.3.1) | the values only, no destination |
 
 The modifiers follow the directive, in any order, each at most once: `!UL{1,65535}`, `!2XB[32]`,
 `!1UB{1,9}[4]`. The order of the parameters does not follow the order of the modifiers: with both
 `{#,#}` and `[#]` it is always `lo`, `hi`, the count, then the destination, so `!UB{#,#}[#]` and
 `!UB[#]{#,#}` take the same list. The octets of the address directives are stored in network order.
 
-A directive that is not in the table, a width where none is allowed (`!2%I`, `!2/`), a zero width
-(`!0UL`), a limit outside the type (`!UB{0,300}`), `lo > hi`, `[0]` or `[257]`, and a `!+` that is not
-at the end are `FAO$K_BADDIR`.
+A directive that is not in the table, a width where none is allowed (`!2%I`, `!2/`, `!2.`), a zero width
+(`!0UL`), a limit outside the type (`!UB{0,300}`), `lo > hi`, `[0]` or `[257]`, a `!-` on what is not
+a field (`!-_`, `!-/`), and a `!+` that is not at the end are `FAO$K_BADDIR`.
 
 ### 3.3.3 Numbers
 
@@ -4874,12 +4914,27 @@ dotted IPv4 address in the last 32 bits (`::ffff:192.168.1.10`). The parser is t
 accepts what `inet_pton` accepts and gives the same octets. Because the run is greedy, write a port
 after an IPv6 address in brackets: `[!%6]:!UW`. A bad IPv6 address is `FAO$K_BADFLD` at its start.
 
-### 3.3.6 Blanks, Line Ends and Comments
+### 3.3.6 Blanks, Line Ends, Word Ends and Comments
 
 `!_` needs one blank at least, `!0_` none, `!n_` n at least; all take every blank there is. `!/`
 accepts LF, CR LF, a CR that is the last byte of the input (a line from `fgets` of a CR LF file with
 its LF cut off), and the end of the input. A CR followed by anything else is `FAO$K_NOMATCH` at
 the CR.
+
+`!.` (1.9.1) is the end of a word. It succeeds at one or more blanks, and takes them all; at a CR or
+a LF; and at the end of the input. The line end and the end of the input are not taken: they are
+left to a `!/`, a `!%#` or the caller. Any other byte is `FAO$K_NOMATCH` at that byte. Put it where a
+field must not run on into the next word: `!UQ!+` accepts `123abc` (the number is `123`, the rest is
+the caller's), and `!UQ!_!+` refuses `123` at the end of a line, because `!_` wants a blank. `!UQ!.!+`
+accepts `123 abc`, `123`, `123` followed by a line end, and refuses `123abc` at the `a`. `!.` takes no
+width.
+
+| Control string | `123 abc` | `123` | `123` LF | `123abc` |
+|---|---|---|---|---|
+| `!UQ!+` | success at 3 | success at 3 | success at 3 | success at 3 |
+| `!UQ!_!+` | success at 4 | `FAO$K_EOS` at 3 | `FAO$K_NOMATCH` at 3 | `FAO$K_NOMATCH` at 3 |
+| `!UQ!.!+` | success at 4 | success at 3 | success at 3 | `FAO$K_NOMATCH` at 3 |
+| `!UQ!.!/` | `FAO$K_NOMATCH` at 4 | success at 3 | success at 4 | `FAO$K_NOMATCH` at 3 |
 
 `!%#` is made for configuration files, where a value may be followed by a comment. It takes any
 blanks, then, if the next byte is `#`, everything up to the line end, and then the line end as `!/`
@@ -4938,7 +4993,7 @@ The CTest test `scan_fao_types` checks that each wrapper refuses a wrong type.
 ### 3.3.9 Condition Values of the Scanner
 
 The new values follow the layout of the other `FAO$K_*` values (Section 3.1): no facility, severity
-error, message numbers 5 to 10 after `FAO$K_FLDOVF`. All are even.
+error, message numbers 5 to 10 after `FAO$K_FLDOVF`, and 11 (`FAO$K_PRGOVF`) since 1.9.1. All are even.
 
 | Name | Value | Meaning | `pos` points at |
 |---|---|---|---|
@@ -4949,6 +5004,7 @@ error, message numbers 5 to 10 after `FAO$K_FLDOVF`. All are even.
 | `FAO$K_TRAIL` | 0x42 | The control string ended, the input did not | The first byte left over |
 | `FAO$K_EOS` | 0x4A | The input ended, the control string did not | The end of the input |
 | `FAO$K_TOOLONG` | 0x52 | A string is longer than its destination; nothing was stored | The start of the field |
+| `FAO$K_PRGOVF` | 0x5A | `__util$scan_fao_compile` and `__util$scan_fao_nops` only (1.9.1): the control string needs more elements than the program holds, or more than 65535 | The offset in the control string of the first element that does not fit (for `__util$scan_fao_nops`, of the element 65536) |
 | `FAO$K_BADDIR` | 0x12 | The control string is bad (3.3.2) | Where the scan stood; for `__util$scan_fao_compile`, the offset in the control string |
 | `FAO$K_NOPRM` | 0x1A | The directives want more parameters than were given | Where the scan stood |
 | `STS$K_ERROR` | 2 | A NULL argument, or a negative count (*`a_pos` is not written*) | - |
@@ -4973,6 +5029,66 @@ what it seems to:
 - dates and times (`!%D`, `!%T` through `__util$bintim`);
 - a string "to the end of the line" with blanks inside (`key = some text`);
 - an all-or-nothing mode in which no field is stored unless the whole input matches.
+
+### 3.3.11 Changes in 1.9.1 and Migration from 1.9.0
+
+In 1.9.0 `SCAN$PROG` held a fixed array of `SCAN$K_MAXOPS` (48) elements of 40 bytes: 1,928 bytes
+for every program, whatever its control string. In 1.9.1 the program is `SCAN$PROGHDR`, a header of
+16 bytes (8 on a 32-bit target) that points to an array of elements the caller provides, and an
+element is 24 bytes:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `nops` | `uint16_t` | The elements in use; set by `__util$scan_fao_compile` |
+| `cap` | `uint16_t` | The elements the array holds |
+| `ops` | `SCAN$OP *` | The array |
+
+A program of N elements takes 16 + 24 N bytes: the 30 elements of a `/proc/net/tcp` line are 736
+bytes, a `host:port` of 3 elements 88 bytes.
+
+**Old code does not compile, on purpose.** The type `SCAN$PROG` and the structure tag `scan_prog_t`
+are gone: `SCAN$PROG` is now a macro whose name in the compiler's message says what to do
+(`unknown type name 'SCAN$PROG_was_replaced_in_StarLet_1_9_1__declare_the_program_with_$SCAN_PROG...'`).
+A 1.9.0 `SCAN$PROG l_prog;` that still compiled would leave `cap` and `ops` uninitialized, and the
+compile would write through a pointer of no meaning; a `find_package (StarLet 1.9.0)` accepts 1.9.1,
+so the refusal has to come from the compiler. A capacity outside 1 to 65535 (`cap` is 16 bits) is a
+compile error too, in `$SCAN_PROG`, `$SCAN_PROG_STATIC` and `$SCAN_PROG_INIT` alike.
+
+What to change in code written for 1.9.0:
+
+| 1.9.0 | 1.9.1 |
+|---|---|
+| `static SCAN$PROG s_prog;` | `$SCAN_PROG_STATIC(s_prog, 30);` |
+| `SCAN$PROG l_prog;` (in a function) | `$SCAN_PROG(l_prog, 30);` |
+| `SCAN$PROG *a_prog` (a parameter, a pointer) | `SCAN$PROGHDR *a_prog` |
+| a `SCAN$PROG` inside a structure | a `SCAN$OP` array beside a `SCAN$PROGHDR`, set as below |
+| `FAO$K_BADDIR` from `__util$scan_fao_compile` for more than 48 elements | `FAO$K_PRGOVF` when the array is too small; `FAO$K_BADDIR` only for a bad control string |
+| `$U32(NULL)` placeholders of fields that are not kept | optional: the skip prefix, `!-UL`, and one parameter less |
+| `!UQ!_!+` to end a number at a blank | optional: `!UQ!.!+`, which also accepts the end of the line |
+
+A program inside a structure, static and automatic (both forms are compiled by the regression test):
+
+```c
+typedef struct parser_t
+{
+	SCAN$OP		ops [30];
+	SCAN$PROGHDR	prog;
+} PARSER;
+
+static	PARSER	s_parser = { .prog = $SCAN_PROG_INIT(s_parser.ops) };	/* static: in the initializer */
+
+	PARSER	l_parser;						/* automatic: assigned */
+
+	l_parser.prog = (SCAN$PROGHDR) $SCAN_PROG_INIT(l_parser.ops);
+```
+
+The calls of `__util$scan_fao_compile`, `__util$scan_fao_runl`, `__util$scan_fao_runc` and
+`$SCAN_FAO_RUN` do not change: they take `&prog` as before. To know the number N, call
+`__util$scan_fao_nops` once, or start with `SCAN$K_MAXOPS` (48) and read `prog.nops` after the
+compile. A `SCAN$PROGHDR` zeroed by hand (`{ 0, 0, NULL }`) has no array: the compile returns
+`FAO$K_PRGOVF` at 0, it does not crash. A `SCAN$PROGHDR` that is not initialized at all is undefined
+behaviour: declare every program with the macros, or set all three fields. The interpreter (`__util$scan_faol`, `$SCAN_FAO`) needs no array and has no limit of
+elements; nothing changes for it.
 
 ## __util$scan_faol -- Scan a Text with a Parameter List
 
@@ -5097,16 +5213,23 @@ The Compile routine decodes a control string once into a program that `__util$sc
 **Format**
 
 ```c
-#define SCAN$K_MAXOPS   48
+#define SCAN$K_MAXOPS   48              /* a convenient capacity, not a limit of the routine */
 #define SCAN$K_MAXRPT   256
 
 typedef struct scan_prog_t
 {
-    uint16_t  nops;
-    SCAN$OP   ops [SCAN$K_MAXOPS];
-} SCAN$PROG;
+    uint16_t  nops;                     /* elements in use */
+    uint16_t  cap;                      /* elements the array holds */
+    SCAN$OP   *ops;                     /* the caller's array */
+} SCAN$PROGHDR;                         /* 1.9.0: SCAN$PROG, gone (3.3.11) */
 
-int __util$scan_fao_compile (const char *a_ctl, SCAN$PROG *a_prog, size_t *a_pos);
+#define SCAN$K_MAXCAP   65535           /* the largest capacity */
+
+#define $SCAN_PROG(name, nops)          /* SCAN$OP name$ops [nops]; SCAN$PROGHDR name = ... */
+#define $SCAN_PROG_STATIC(name, nops)   /* the same, both static */
+#define $SCAN_PROG_INIT(opsarr)         /* { 0, elements of opsarr, opsarr } */
+
+int __util$scan_fao_compile (const char *a_ctl, SCAN$PROGHDR *a_prog, size_t *a_pos);
 ```
 
 **Returns**
@@ -5118,38 +5241,111 @@ int __util$scan_fao_compile (const char *a_ctl, SCAN$PROG *a_prog, size_t *a_pos
 | Argument | Type | Access | Mechanism | Description |
 |---|---|---|---|---|
 | `a_ctl` | `const char *` | read only | by reference | Zero-terminated control string. It must live as long as the program |
-| `a_prog` | `SCAN$PROG *` | write only | by reference | Receives the program |
-| `a_pos` | `size_t *` | write only | by reference | On `FAO$K_BADDIR`, receives the offset of the bad element in the control string. May be NULL |
+| `a_prog` | `SCAN$PROGHDR *` | modify | by reference | The program: `cap` and `ops` are read (the caller's array), `nops` and the array are written |
+| `a_pos` | `size_t *` | write only | by reference | On `FAO$K_BADDIR`, receives the offset of the bad element in the control string; on `FAO$K_PRGOVF`, the offset of the first element that does not fit. May be NULL |
 
 **Description**
 
-The program is an array of elements, one per directive or run of literal text, at most
-`SCAN$K_MAXOPS` (48). It takes about 2 KB, needs no heap and can be kept in static storage. The fields
-of `SCAN$OP` are private to the scanner. After the call the program is only read, so threads may
-share it.
+The program is an array of elements, one per directive or run of literal text, in the caller's
+storage. Declare it with a macro, which defines the array and the header and sets the header:
+
+```c
+$SCAN_PROG_STATIC(s_netid, 3);          /* at file scope or in a function: both static */
+$SCAN_PROG(l_prog, 8);                  /* in a function: both automatic; at file scope: external */
+
+SCAN$OP   l_ops [8];                    /* an array of your own, e.g. in a structure */
+SCAN$PROGHDR l_hdr = $SCAN_PROG_INIT(l_ops);
+```
+
+`$SCAN_PROG` and `$SCAN_PROG_STATIC` are two declarations, so write no `static` before them; the
+array is named `name$ops`. The number must be a constant from 1 to 65535 (`SCAN$K_MAXCAP`);
+anything else is a compile error, and so is a `$SCAN_PROG_INIT` over an array of more than 65535
+elements. An element takes 24 bytes and the header 16 (8 on a 32-bit target); a
+program needs no heap. The number of elements a control string needs is what
+`__util$scan_fao_nops` returns: a literal run, each directive, each `!!` is one element. The fields of `SCAN$OP` are private to the scanner.
+After the call the program (the header and the array) is only read, so threads may share it.
 
 Compilation finds every fault of the control string, wherever it is, and does not depend on the
 input. It costs about as much as one scan by the interpreter, and a compiled scan of a line with many
 fields is 1.6 to 2 times faster than the interpreter. Compile once at start-up the control strings
 that run on many lines; for a one-off scan `$SCAN_FAO` is enough.
 
-On a failure `a_prog->nops` is 0: run anyway, such a program matches only an empty input.
+On a failure `a_prog->nops` is 0: run anyway, such a program matches only an empty input. The
+elements are written in order, so on `FAO$K_PRGOVF` a bad directive past the point where the array
+ran out is not seen; `__util$scan_fao_nops` checks the whole control string.
 
 **Condition Values Returned**
 
 | Value | Meaning |
 |---|---|
 | `STS$K_SUCCESS` | The program is ready |
-| `FAO$K_BADDIR` | A bad directive, more than `SCAN$K_MAXOPS` elements, or a `!+` that is not at the end |
-| `STS$K_ERROR` | `a_ctl` or `a_prog` is NULL |
+| `FAO$K_BADDIR` | A bad directive, or a `!+` that is not at the end |
+| `FAO$K_PRGOVF` | The control string needs more elements than `a_prog->cap` (1.9.1; in 1.9.0 this was `FAO$K_BADDIR` past 48 elements). A header with no array (`cap` 0, `ops` NULL) gets it for any control string but the empty one |
+| `STS$K_ERROR` | `a_ctl` or `a_prog` is NULL, or `a_prog->ops` is NULL with a `cap` that is not 0 |
 
 **Example**
 
 ```c
-static	SCAN$PROG	s_tcp4;		/* a line of /proc/net/tcp */
+#define	TCP4	"!0_!-UL:!_!8XL:!4XW!_!8XL:!4XW!_!2XB!+"	/* the head of a line of /proc/net/tcp */
 
-	if ( !(1 & __util$scan_fao_compile ("!0_!UL:!_!8XL:!4XW!_!8XL:!4XW!_!2XB!+", &s_tcp4, &l_pos)) )
-		return	$LOG_FAO(STS$K_FATAL, "bad control string at !UL", (unsigned) l_pos);
+$SCAN_PROG_STATIC(s_tcp4, 14);		/* __util$scan_fao_nops (TCP4) is 14 */
+
+	if ( !(1 & (l_sts = __util$scan_fao_compile (TCP4, &s_tcp4, &l_pos))) )
+		return	$LOG_FAO(STS$K_FATAL, "bad control string at !UL, status !XL", (unsigned) l_pos, l_sts);
+```
+
+## __util$scan_fao_nops -- Count the Elements of a Scanner Control String
+
+The Count routine returns the number of elements a control string compiles into: the capacity its
+`SCAN$PROGHDR` needs (1.9.1).
+
+**Format**
+
+```c
+int __util$scan_fao_nops (const char *a_ctl, unsigned *a_nops, size_t *a_pos);
+```
+
+**Returns**
+
+`int`, write only, by value. A condition value.
+
+**Arguments**
+
+| Argument | Type | Access | Mechanism | Description |
+|---|---|---|---|---|
+| `a_ctl` | `const char *` | read only | by reference | Zero-terminated control string |
+| `a_nops` | `unsigned *` | write only | by reference | Receives the number of elements, on success |
+| `a_pos` | `size_t *` | write only | by reference | On `FAO$K_BADDIR`, receives the offset of the bad element; on `FAO$K_PRGOVF`, the offset of the element 65536. May be NULL |
+
+**Description**
+
+The routine decodes the control string as `__util$scan_fao_compile` does, one element at a time into
+a scratch element of its own, and stores nothing else. It checks the whole control string. Use it at
+start-up to size an array, or once while writing the code to choose the number for `$SCAN_PROG`;
+a test can check that the number still fits after a control string is changed.
+
+**Condition Values Returned**
+
+| Value | Meaning |
+|---|---|
+| `STS$K_SUCCESS` | `*a_nops` is the count |
+| `FAO$K_BADDIR` | A bad directive, or a `!+` that is not at the end |
+| `FAO$K_PRGOVF` | More than 65535 elements |
+| `STS$K_ERROR` | `a_ctl` or `a_nops` is NULL |
+
+**Example**
+
+```c
+unsigned	l_n;
+SCAN$OP		*l_ops;
+SCAN$PROGHDR	l_prog;
+
+	if ( !(1 & (l_sts = __util$scan_fao_nops (a_ctl, &l_n, &l_pos))) )
+		return	l_sts;
+
+	l_ops = calloc (l_n ? l_n : 1, sizeof(SCAN$OP));	/* a control string known only at run time; check for NULL */
+	l_prog.nops = 0; l_prog.cap = (uint16_t) l_n; l_prog.ops = l_ops;
+	l_sts = __util$scan_fao_compile (a_ctl, &l_prog, &l_pos);
 ```
 
 ## __util$scan_fao_runl, __util$scan_fao_runc, $SCAN_FAO_RUN -- Scan by a Compiled Program
@@ -5157,10 +5353,10 @@ static	SCAN$PROG	s_tcp4;		/* a line of /proc/net/tcp */
 **Format**
 
 ```c
-int __util$scan_fao_runl (const SCAN$PROG *a_prog, const char *a_src, size_t a_srclen, size_t *a_pos,
+int __util$scan_fao_runl (const SCAN$PROGHDR *a_prog, const char *a_src, size_t a_srclen, size_t *a_pos,
                           const fao_prm_t *a_prmlst, int a_prmcnt);
 
-int __util$scan_fao_runc (const SCAN$PROG *a_prog, const char *a_src, size_t a_srclen, size_t *a_pos,
+int __util$scan_fao_runc (const SCAN$PROGHDR *a_prog, const char *a_src, size_t a_srclen, size_t *a_pos,
                           int a_prmcnt, ...);
 
 #define $SCAN_FAO_RUN(prog, src, srclen, pos, ...)
@@ -5174,7 +5370,7 @@ int __util$scan_fao_runc (const SCAN$PROG *a_prog, const char *a_src, size_t a_s
 
 | Argument | Type | Access | Mechanism | Description |
 |---|---|---|---|---|
-| `a_prog`, `prog` | `const SCAN$PROG *` | read only | by reference | A program of `__util$scan_fao_compile` |
+| `a_prog`, `prog` | `const SCAN$PROGHDR *` | read only | by reference | A program of `__util$scan_fao_compile` |
 | the others | | | | As for `__util$scan_faol` and `__util$scan_faoc` |
 
 **Description**
@@ -5187,7 +5383,8 @@ casts and counts the parameters as `$SCAN_FAO` does.
 
 **Condition Values Returned**
 
-Those of 3.3.9; `STS$K_ERROR` also for a NULL `a_prog` and a negative `a_prmcnt`.
+Those of 3.3.9; `STS$K_ERROR` also for a NULL `a_prog`, a negative `a_prmcnt`, and a header that
+cannot be right: `nops` above `cap`, or `nops` not 0 with a NULL `ops`.
 
 **Example**
 
@@ -5196,7 +5393,8 @@ uint32_t	l_lia, l_ria;
 uint16_t	l_lpn, l_rpn;
 uint8_t		l_state;
 
-	l_sts = $SCAN_FAO_RUN(&s_tcp4, l_line, l_len, &l_pos, NULL, $U32(&l_lia), $U16(&l_lpn),
+	/* The slot number is skipped by !-UL: no parameter for it */
+	l_sts = $SCAN_FAO_RUN(&s_tcp4, l_line, l_len, &l_pos, $U32(&l_lia), $U16(&l_lpn),
 			$U32(&l_ria), $U16(&l_rpn), $U8(&l_state));
 ```
 
@@ -7129,6 +7327,7 @@ was 6 in Version 1.6.11 and `UTIL$S_NOLOCK` was 0x202.
 | `FAO$K_TRAIL` | 0x42 | 2 (error) | 8 | The scanner: input left after the control string |
 | `FAO$K_EOS` | 0x4A | 2 (error) | 9 | The scanner: the input ended first |
 | `FAO$K_TOOLONG` | 0x52 | 2 (error) | 10 | The scanner: a string longer than its destination |
+| `FAO$K_PRGOVF` | 0x5A | 2 (error) | 11 | `__util$scan_fao_compile`: the program's array is too small; `__util$scan_fao_nops`: more than 65535 elements (1.9.1) |
 | `UTIL$S_INVARG` | 0x102 | 2 (error) | 0x20 | The queue routines and `__util$inimsg`: a NULL or unusable argument |
 | `UTIL$S_INQUE` | 0x202 | 2 (error) | 0x40 | `__util$insqhead`, `__util$insqtail`: the entry is on another queue |
 | `UTIL$S_NOLOCK` | 0x302 | 2 (error) | 0x60 | The queue routines: the spin lock was not acquired |
@@ -7241,6 +7440,7 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `FAO$K_NEGTIM` | Condition value: negative time result | starlet | 3 |
 | `FAO$K_NOMATCH` | Condition value: a literal did not match (scanner) | starlet | 3 |
 | `FAO$K_NOPRM` | Condition value: too few parameters | starlet | 3 |
+| `FAO$K_PRGOVF` | Condition value: a compiled program's array is too small (scanner) | starlet | 3 |
 | `FAO$K_RANGE` | Condition value: a number out of range (scanner) | starlet | 3 |
 | `FAO$K_TOOLONG` | Condition value: a string longer than its destination (scanner) | starlet | 3 |
 | `FAO$K_TRAIL` | Condition value: input left over (scanner) | starlet | 3 |
@@ -7276,9 +7476,14 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `$REMQTAIL` | Macro form of __util$remqtail | utility_routines | 2 |
 | `$S8, $S16, $S32, $S64` | Typed destinations of the scanner (signed) | starlet | 3 |
 | `s___time` | Internal: current time as a timespec | utility_routines | 2 |
-| `SCAN$K_MAXOPS` | Limit: elements of a compiled scanner control string (48) | starlet | 3 |
+| `SCAN$K_MAXOPS` | A convenient capacity of a compiled scanner program (48) | starlet | 3 |
 | `SCAN$K_MAXRPT` | Limit: the largest [n] of the scanner (256) | starlet | 3 |
-| `SCAN$PROG` | A compiled scanner control string | starlet | 3 |
+| `SCAN$OP` | An element of a compiled scanner program (private fields, 24 bytes) | starlet | 3 |
+| `SCAN$K_MAXCAP` | The largest capacity of a compiled scanner program (65535) | starlet | 3 |
+| `SCAN$PROG` | 1.9.0 type of a compiled scanner program; in 1.9.1 a macro that makes its use a compile error | starlet | 3 |
+| `SCAN$PROGHDR` | A compiled scanner program: the header over the caller's array of SCAN$OP | starlet | 3 |
+| `$SCAN_PROG, $SCAN_PROG_STATIC` | Declare a compiled scanner program and its array (macros) | starlet | 3 |
+| `$SCAN_PROG_INIT` | Initializer of a SCAN$PROGHDR over an array of SCAN$OP | starlet | 3 |
 | `$SCAN_FAO` | Scan a text, the parameters written plain (macro) | starlet | 3 |
 | `$SCAN_FAO_ASC` | Scan a counted string, the parameters written plain (macro) | starlet | 3 |
 | `$SCAN_FAO_RUN` | Scan by a compiled program, the parameters written plain (macro) | starlet | 3 |
@@ -7371,6 +7576,7 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `__util$rotatelogfile` | Rotate the log file past a size | utility_routines | 2 |
 | `UTIL$S_DUPFAC` | Condition value: catalogue of the facility registered already (0x400) | utility_routines | 2 |
 | `__util$scan_fao_compile` | Decode a scanner control string into a program | starlet | 3 |
+| `__util$scan_fao_nops` | Count the elements a scanner control string needs | starlet | 3 |
 | `__util$scan_fao_runc` | Scan by a compiled program, a counted parameter list | starlet | 3 |
 | `__util$scan_fao_runl` | Scan by a compiled program, a parameter array | starlet | 3 |
 | `__util$scan_faoc` | Scan a text, a counted parameter list - the routine of $SCAN_FAO | starlet | 3 |

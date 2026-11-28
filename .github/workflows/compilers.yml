@@ -1,0 +1,180 @@
+name: Compilers
+
+# The compiler / target matrix beside ci.yml: other GCC and Clang versions, ILP32,
+# cross builds run under qemu-user (big-endian MIPS among them), macOS and Windows.
+# Every CMake build is -Wall -Wextra -Werror (MSVC: /W3, no /WX) and runs CTest.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # TTR-RTR's compiler: Debian 12, GCC 12
+  gcc12-debian12:
+    runs-on: ubuntu-24.04
+    container: debian:12
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install GCC 12 and CMake
+        run: apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev make cmake
+
+      - name: Build and test (CMake / CTest)
+        run: |
+          gcc --version | head -1
+          cmake -B build -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+
+  gcc:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [13, 14]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install GCC ${{ matrix.version }} (when the runner image lacks it)
+        run: command -v gcc-${{ matrix.version }} || { sudo apt-get update && sudo apt-get install -y gcc-${{ matrix.version }}; }
+
+      - name: Build and test (CMake / CTest)
+        run: |
+          gcc-${{ matrix.version }} --version | head -1
+          cmake -B build -DCMAKE_C_COMPILER=gcc-${{ matrix.version }} -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+
+  clang:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [16, 18]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Clang ${{ matrix.version }} and its sanitizer runtimes
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-${{ matrix.version }} libclang-rt-${{ matrix.version }}-dev
+
+      - name: Build and test (CMake / CTest)
+        run: |
+          clang-${{ matrix.version }} --version | head -1
+          cmake -B build -DCMAKE_C_COMPILER=clang-${{ matrix.version }} -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+
+      - name: Re-run the tests standalone under ASan / UBSan
+        run: |
+          CC=clang-${{ matrix.version }} \
+          CFLAGS="-std=gnu11 -O2 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all" \
+            sh tests/run.sh
+
+  # ILP32 on x86: 32-bit pointers, long and size_t (the FAO parameters, the SCAN_FAO wrappers)
+  x86-32:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install gcc-multilib
+        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
+
+      - name: Build and test (CMake / CTest, -m32)
+        run: |
+          cmake -B build -DCMAKE_C_FLAGS="-m32 -Wall -Wextra -Werror"
+          cmake --build build -j
+          file build/test_crc32
+          ctest --test-dir build --output-on-failure
+
+  # Other processors, the tests run under qemu-user: mips-linux-gnu is the big-endian one
+  cross-qemu:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: armhf,    triple: arm-linux-gnueabihf,     processor: arm,     qemu: arm }
+          - { name: mipsel,   triple: mipsel-linux-gnu,        processor: mipsel,  qemu: mipsel }
+          - { name: mips,     triple: mips-linux-gnu,          processor: mips,    qemu: mips }
+          - { name: mips64el, triple: mips64el-linux-gnuabi64, processor: mips64,  qemu: mips64el }
+          - { name: riscv64,  triple: riscv64-linux-gnu,       processor: riscv64, qemu: riscv64 }
+          - { name: ppc64el,  triple: powerpc64le-linux-gnu,   processor: ppc64le, qemu: ppc64le }
+    name: cross-qemu (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    env:
+      TRIPLE: ${{ matrix.triple }}
+      PROCESSOR: ${{ matrix.processor }}
+      QEMU: qemu-${{ matrix.qemu }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install the cross compiler and qemu-user
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends "gcc-${TRIPLE}" "libc6-dev-${{ matrix.name }}-cross" qemu-user
+
+      - name: Build and test (CMake / CTest under qemu-user)
+        run: |
+          "${TRIPLE}-gcc" --version | head -1
+          cmake -B build -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="${PROCESSOR}" \
+            -DCMAKE_C_COMPILER="${TRIPLE}-gcc" \
+            -DCMAKE_CROSSCOMPILING_EMULATOR="${QEMU};-L;/usr/${TRIPLE}" \
+            -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
+          cmake --build build -j
+          file build/test_crc32
+          ctest --test-dir build --output-on-failure --timeout 1200
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build and test (CMake / CTest, Apple clang, arm64)
+        run: |
+          cc --version | head -1
+          cmake -B build -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure
+
+  msys2:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { msystem: MINGW64, cc: gcc }
+          - { msystem: CLANG64, cc: clang }
+    name: msys2 (${{ matrix.msystem }}, ${{ matrix.cc }})
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msystem }}
+          update: false
+          pacboy: ${{ matrix.cc }}:p cmake:p ninja:p
+
+      - name: Build and test (CMake / CTest)
+        run: |
+          ${{ matrix.cc }} --version | head -1
+          cmake -B build -G Ninja -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+
+  # StarLet does not claim MSVC: the README and the history name Linux, Darwin and
+  # MinGW-w64 (MSYS2, cross from Linux); only UTIL$TLS and the _byteswap_*() of
+  # avproto.h have MSVC branches.  The build has never been tried there, so the job
+  # may fail without failing the run; it shows how far MSVC gets.
+  # CMAKE_C_FLAGS given on the command line replace CMake's default /DWIN32 /D_WINDOWS.
+  msvc:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build and test (CMake / CTest, MSVC x64)
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_C_FLAGS="/W3 /std:c11 /Zc:preprocessor /DWIN32 /D_WINDOWS"
+          cmake --build build --config Release
+          ctest --test-dir build -C Release --output-on-failure

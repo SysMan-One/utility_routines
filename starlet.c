@@ -18,6 +18,11 @@
 **
 **  MODIFICATION HISTORY:
 **
+**	X.01-17ECO01	28-NOV-2026	RRL
+**		!AS, !AZ, !AC, !AD/!AF turn the 64-bit parameter into a pointer through uintptr_t: no
+**		-Wint-to-pointer-cast on a 32-bit target (TheWorks 48-92).  s_fao$put_num() negates a signed
+**		value as uint64_t: - (int64_t) INT64_MIN was signed overflow (UBSan), !SQ printed it by luck.
+**
 **	X.01-17		22-NOV-2026	RRL
 **		__util$faoc() - the counted varargs form of UTIL$FAO, for the $FAO() macro: the parameters
 **		are gathered into an array and formatted by __util$faol(), so too few of them is FAO$K_NOPRM.
@@ -81,8 +86,8 @@
 */
 
 #define	__MODULE__	"STARLET"
-#define	__IDENT__	"X.01-17"
-#define	__REV__		"1.17.0"
+#define	__IDENT__	"X.01-17ECO01"
+#define	__REV__		"1.17.1"
 
 #include	<stdarg.h>
 #include	<stdint.h>
@@ -368,7 +373,7 @@ int	l_neg = 0;
 	if ( a_signed && ((int64_t) a_val < 0) )
 		{
 		l_neg = 1;
-		l_val = (uint64_t) ( - (int64_t) a_val);
+		l_val = 0 - a_val;		/* Unsigned negation: no overflow for INT64_MIN	*/
 		}
 
 	if ( a_base == 10 )
@@ -1037,7 +1042,7 @@ char	l_fldbuf [FAO$K_FLDBUF];
 					{
 					case 'S':	/* By descriptor */
 						l_arg = s_fao$get_prm (l_prm);
-						l_dsc = (const fao_desc_t *) l_arg;
+						l_dsc = (const fao_desc_t *) (uintptr_t) l_arg;
 
 						if ( l_dsc )
 							s_fao$put_str (a_ctx,
@@ -1048,7 +1053,7 @@ char	l_fldbuf [FAO$K_FLDBUF];
 
 					case 'Z':	/* Zero-terminated */
 						l_arg = s_fao$get_prm (l_prm);
-						l_str = (const char *) l_arg;
+						l_str = (const char *) (uintptr_t) l_arg;
 
 						if ( l_str )
 							s_fao$put_str (a_ctx, l_str,
@@ -1058,7 +1063,7 @@ char	l_fldbuf [FAO$K_FLDBUF];
 
 					case 'C':	/* Counted string */
 						l_arg = s_fao$get_prm (l_prm);
-						l_str = (const char *) l_arg;
+						l_str = (const char *) (uintptr_t) l_arg;
 
 						if ( l_str )
 							s_fao$put_str (a_ctx,
@@ -1071,7 +1076,7 @@ char	l_fldbuf [FAO$K_FLDBUF];
 					case 'F':
 						l_len = (size_t)(uint32_t)
 							s_fao$get_prm (l_prm);
-						l_str = (const char *)
+						l_str = (const char *) (uintptr_t)
 							s_fao$get_prm (l_prm);
 
 						if ( l_str )

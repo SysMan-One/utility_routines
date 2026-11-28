@@ -13,6 +13,12 @@
 **
 **  CREATION DATE:  31-OCT-2026
 **
+**  MODIFICATION HISTORY:
+**
+**	28-NOV-2026	CLD	1.9.1 : s_sizes() reads the stored option at its own size (uint8/16/32/64_t) and widens it,
+**				no longer copies its octets into the low end of a 64-bit value - that was true on a
+**				little-endian host only (the test failed on big-endian MIPS while the library was right).
+**
 **  MODULE:  test_params.c
 **--
 */
@@ -67,6 +73,25 @@ FILE	*l_f = fopen(a_path, "w");
 
 	fputs(a_text, l_f);
 	fclose(l_f);
+}
+
+/* The value an OPTS$K_INT of <a_sz> octets stored at <a_p>, read at that size in host order and widened (unsigned) */
+static unsigned long long s_stored (const unsigned char *a_p, size_t a_sz)
+{
+uint8_t		l_b;
+uint16_t	l_s;
+uint32_t	l_l;
+uint64_t	l_q;
+
+	switch ( a_sz )
+		{
+		case 1:	memcpy(&l_b, a_p, 1); return l_b;
+		case 2:	memcpy(&l_s, a_p, 2); return l_s;
+		case 4:	memcpy(&l_l, a_p, 4); return l_l;
+		case 8:	memcpy(&l_q, a_p, 8); return l_q;
+		}
+
+	return	0;
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -124,8 +149,7 @@ unsigned long long l_got;
 		s_logreset();
 		l_sts = __util$getparams(2, l_argv, l_tbl);
 
-		l_got = 0;
-		memcpy(&l_got, l_w + 4, l_v[l_i].sz);		/* little-endian host: the low octets */
+		l_got = s_stored(l_w + 4, l_v[l_i].sz);		/* The option at its own size, widened: any byte order */
 
 		if ( l_v[l_i].ok )
 			{

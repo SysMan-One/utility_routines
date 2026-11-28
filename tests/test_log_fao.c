@@ -75,6 +75,18 @@ unsigned char	l_ip4 [4] = { 192,168,1,10 };
 	CHECK( (NULL != strstr(l_buf, "-E:")) || (NULL != strstr(l_buf, "-e:")),
 		"...with the ERROR severity letter");
 
+	/* TheWorks 48-92: a negative int, a 64-bit value and a pointer through $LOG_FAO's casts. */
+	{
+	int		l_neg = -5;
+	int64_t		l_q = INT64_MIN;
+	const char	*l_p = "ptr";
+
+	$LOG_FAO(STS$K_INFO, "neg=!SL x=!XQ q=!SQ u=!UQ s=!AZ", l_neg, l_neg, l_q, UINT64_MAX, l_p);
+	l_n = s_read_line (l_fd[0], l_buf, sizeof(l_buf));
+	CHECK( NULL != strstr(l_buf, "neg=-5 x=FFFFFFFFFFFFFFFB q=-9223372036854775808 u=18446744073709551615 s=ptr"),
+		"integers and a pointer keep their values: '%s'", l_buf);
+	}
+
 	__util$setlogfd (STDERR_FILENO);
 	TEST_DONE();
 }

@@ -99,7 +99,7 @@ ssize_t	l_red;
 	__util$setlogfd(l_fd[1]);
 
 	/*  A text and a caller that agree  */
-	__util$putmsg_fao(TFAC$_ONE, 1, (fao_prm_t) "parameter");
+	__util$putmsg_fao(TFAC$_ONE, 1, (fao_prm_t) (uintptr_t) "parameter");
 
 	memset(l_buf, 0, sizeof(l_buf));
 	l_red = read(l_fd[0], l_buf, sizeof(l_buf) - 1);
@@ -114,7 +114,7 @@ ssize_t	l_red;
 	*/
 	s_dirty_the_frame();
 
-	__util$putmsg_fao(TFAC$_THREE, 1, (fao_prm_t) "parameter");
+	__util$putmsg_fao(TFAC$_THREE, 1, (fao_prm_t) (uintptr_t) "parameter");
 
 	memset(l_buf, 0, sizeof(l_buf));
 	l_red = read(l_fd[0], l_buf, sizeof(l_buf) - 1);
@@ -173,7 +173,7 @@ ssize_t	l_red;
 	**  so the record's text is found each time - not the default NOMSG diagnostic.
 	*/
 	__util$putmsg_fao(($DEFFAC(TFAC$K_FACNO) | $DEFMSG(1) | $DEFSEV(STS$K_WARN)),
-				1, (fao_prm_t) "reused");
+				1, (fao_prm_t) (uintptr_t) "reused");
 	memset(l_buf, 0, sizeof(l_buf));
 	l_red = read(l_fd[0], l_buf, sizeof(l_buf) - 1);
 	CHECK(NULL != strstr(l_buf, "%TFAC-W-one: reused"),
@@ -182,7 +182,7 @@ ssize_t	l_red;
 		"a severity change must not fall through to the default diagnostic");
 
 	__util$putmsg_fao(($DEFFAC(TFAC$K_FACNO) | $DEFMSG(1) | $DEFSEV(STS$K_INFO)),
-				1, (fao_prm_t) "again");
+				1, (fao_prm_t) (uintptr_t) "again");
 	memset(l_buf, 0, sizeof(l_buf));
 	l_red = read(l_fd[0], l_buf, sizeof(l_buf) - 1);
 	CHECK(NULL != strstr(l_buf, "%TFAC-I-one: again"), "the same record must be shown INFO when the status carries it");

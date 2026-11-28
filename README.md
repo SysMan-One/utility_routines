@@ -16,7 +16,7 @@ systems and embedded work. Portable C11 (GCC/Clang); tested on x86-64 and ARMv8
 | `utility_routines` | `__util$` / `$LOG` | Logging (`$LOG`, `$LOG_FAO`, `$TRACE`, `$DUMPHEX`), OpenVMS-style message catalogues (`$PUTMSG_FAO`), ASCIC counted strings, hex/UUID conversion, base64, CRC-32, command-line **and** config-file option parsing, spinlock-protected queues, wildcard matching (`*` a run, `%`/`?` one octet). |
 | `avproto` | `__tlv$` | A compact binary Tag-Length-Value protocol: a fixed header plus TLV records, all in network byte order. |
 | `cli_routines` | `__cli$` | A DCL-style command-line parser: `verb [p1..p8] [/qualifier[=value]]`, with per-value type validation. |
-| `starlet` | `__util$` | Portable analogues of OpenVMS system services: the FAO formatter (`__util$faol`, driving the `$FAO`/`$PUTMSG_FAO`/`$LOG_FAO` macros) with numeric, string, time and address directives (MAC, IPv4, RFC 5952 IPv6, UUID), binary-time routines (`__util$bintim`/`asctim`/`add_times`/`sub_times`), and since 1.9.0 its parsing counterpart, the strict scanner `$SCAN_FAO` (`scanfao.c`: the same directives read a text, with exact widths, `{lo,hi}` range limits, the column of the first error, an optional compiled form) - a replacement for `sscanf`/`atoi`/`strtoul`. |
+| `starlet` | `__util$` | Portable analogues of OpenVMS system services: the FAO formatter (`__util$faol`, driving the `$FAO`/`$PUTMSG_FAO`/`$LOG_FAO` macros) with numeric, string, time and address directives (MAC, IPv4, RFC 5952 IPv6, UUID), binary-time routines (`__util$bintim`/`asctim`/`add_times`/`sub_times`), and since 1.9.0 its parsing counterpart, the strict scanner `$SCAN_FAO` (`scanfao.c`: the same directives read a text, with exact widths, `{lo,hi}` range limits, the column of the first error, an optional compiled form; 1.9.1 adds the skip prefix `!-`, the word end `!.` and the compiled program in the caller's storage, `$SCAN_PROG`) - a replacement for `sscanf`/`atoi`/`strtoul`. |
 
 Routines follow the OpenVMS condition-value convention: the **low bit of the returned
 status is set on success**.
@@ -121,7 +121,9 @@ straight into a build pipeline):
   input with no NUL; overflow at every type boundary, blanks, signs, `0x`, short and
   long keys, the `!%#` comment, literals in either case, strings, the address
   directives, the IPv6 parser against `inet_pton()` on 400 000 strings, bad
-  control strings, the macros and typed wrappers, a program shared by threads.
+  control strings, the macros and typed wrappers, a program shared by threads; the
+  skip prefix `!-`, the word end `!.`, the program storage (every compiled case runs
+  from a heap array of exactly the count `__util$scan_fao_nops()` gives).
   `scan_fao_types` (CTest, GCC/Clang) checks that a wrong destination type for
   `$U8`...`$DSCP` does not compile.
 
@@ -129,6 +131,12 @@ A GitHub Actions workflow (`.github/workflows/ci.yml`) runs them on every push a
 pull request (and by hand), on x86-64 and aarch64 (`ubuntu-24.04`, `ubuntu-24.04-arm`):
 via CTest and standalone under ASan/UBSan with glibc, then again with `musl-gcc`
 (CTest plus the standalone suite statically linked against musl, `-Werror` throughout).
+A second workflow, `.github/workflows/compilers.yml`, builds with other compilers and for
+other targets (CTest, `-Wall -Wextra -Werror`): GCC 12 (Debian 12), GCC 13 and 14,
+Clang 16 and 18 (also standalone under ASan/UBSan), x86 32-bit (`-m32`), cross builds
+run under qemu-user (armhf, mipsel, big-endian mips, mips64el, riscv64, ppc64el), macOS
+(Apple clang, arm64), Windows with MSYS2 (MINGW64 gcc, CLANG64 clang), and MSVC, which
+StarLet does not claim and whose job may fail without failing the run.
 
 With CMake (no build type named means Release; `-DCMAKE_BUILD_TYPE=Debug` for
 the build with the library's own tracing):

@@ -8,6 +8,11 @@
 **	value - including the network/host byte-order conversion of the word,
 **	longword and quadword types - survives the trip.
 **
+**  MODIFICATION HISTORY:
+**
+**	28-NOV-2026	CLD	1.9.1 : l_hlen, l_hcsr and l_hseq start at zero: the header checks read them even when
+**				__tlv$hget() failed and wrote nothing (GCC 14 -Wmaybe-uninitialized on big-endian MIPS).
+**
 **  MODULE:  test_tlv.c
 **--
 */
@@ -35,7 +40,7 @@ int main (void)
 	uint64_t		l_q = 0x1122334455667788ULL;
 	unsigned char		l_blob[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
 
-	unsigned		l_hlen, l_hcsr, l_hseq;
+	unsigned		l_hlen = 0, l_hcsr = 0, l_hseq = 0;
 	int			l_ctx;
 	unsigned		l_vt;
 

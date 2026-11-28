@@ -1221,10 +1221,35 @@ The rules, in short:
   separator in a MAC).
 * `$U8`, `$U16`, ... `$DSCP` around the destinations make a wrong pointer type a compile error;
   without them, `!UL` into a `size_t` writes half of it.
+* A field you need to check but not keep gets a `-` after its `!` (1.9.1): `!-UL`, `!-8XL[4]`,
+  `!-AC`. It is checked as fully as any other field and takes no parameter, so there is no `NULL`
+  to write and no slot to count. (`!-UL{#,#}` still takes its two limits, `!-AZ` its capacity.)
+* `!.` (1.9.1) ends a word: it wants a blank (and takes all of them), a line end or the end of the
+  input. `!UQ!+` reads `123abc` as 123; `!UQ!.!+` refuses it, and accepts `123` at the end of a line,
+  which `!UQ!_!+` does not.
 
 For a line read many times (a file of `/proc`, a protocol), compile the control string once with
 `__util$scan_fao_compile` and run it with `$SCAN_FAO_RUN`: faults of the control string show at once,
-and a line of many fields scans 1.6 to 2 times faster. The *Reference Manual*, Section 3.3, has every
+and a line of many fields scans 1.6 to 2 times faster. Since 1.9.1 the program lives in storage you
+give it, sized for its control string; declare it with `$SCAN_PROG_STATIC` (or `$SCAN_PROG` in a
+function):
+
+```c
+#define	NETID	"!UB{1,63}.!UW{1,1023}"
+
+$SCAN_PROG_STATIC(s_netid, 3);			/* 3 elements: !UB, ".", !UW - 88 bytes */
+
+	if ( !(1 & (l_sts = __util$scan_fao_compile(NETID, &s_netid, &l_pos))) )	/* once */
+		return	$LOG_FAO(STS$K_FATAL, "NETID: status !XL at !UL", l_sts, (unsigned) l_pos);
+	...
+	l_sts = $SCAN_FAO_RUN(&s_netid, a_txt, l_len, &l_pos, $U8(&l_area), $U16(&l_node));
+```
+
+If the number is too small, the compile says `FAO$K_PRGOVF`; `__util$scan_fao_nops` tells the right
+one. The type of 1.9.0, `SCAN$PROG`, is gone: a program declared the old way (`static SCAN$PROG
+s_netid;`) no longer compiles - on purpose, so that it cannot run without its array - and is
+declared again like this; a pointer to a program is a `SCAN$PROGHDR *`. A number outside 1 to 65535
+does not compile either. The *Reference Manual*, Section 3.3, has every
 directive, the condition values and what is not there yet (optional groups such as `host[:port]`,
 dates).
 

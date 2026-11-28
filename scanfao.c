@@ -9,7 +9,7 @@
 **		matched against an input text (address + length, no NUL needed); the fields go to the addresses of
 **		the parameter list.  Two forms share one engine: the interpreter (__util$scan_faol/c) decodes one
 **		directive at a time from the control string, the compiled form (__util$scan_fao_compile +
-**		__util$scan_fao_runl/c) decodes the whole control string once into a SCAN$PROG.
+**		__util$scan_fao_runl/c) decodes the whole control string once into a SCAN$PROGHDR.
 **
 **		Strict by default: no implicit blank skipping, every digit counted, every value range checked,
 **		the whole input consumed.  The routines return a condition value (FAO$K_*) and the offset where
@@ -21,6 +21,7 @@
 **		  !n*c		 exactly n copies of c, either case of a letter (n defaults to 1): "!1*{" - '{' after a number
 **		  !_  !0_  !n_	 at least 1 / 0 / n blanks (SP, HT)
 **		  !/		 a line end: LF, CR LF, a CR at the end of the input, or the end of the input
+**		  !.		 the end of a word: one or more blanks (taken), or a CR, a LF, the end of the input (not taken)
 **		  !%#		 the tail of a config line: blanks, an optional "#..." comment, a line end (as !/)
 **		  !+		 the end of the control string: the rest of the input is the caller's (*a_pos says where)
 **		  !nUx !nZx	 unsigned decimal, x = B W L Q (uint8_t .. uint64_t); n - exactly n digits
@@ -39,8 +40,14 @@
 **		  !%I  !%M	 IPv4 a.b.c.d (no leading zeros) into 4 octets; MAC aa:bb:cc:dd:ee:ff or aa-bb-.. into 6
 **		  !%6  !%U	 IPv6 (RFC 4291 text forms) into 16 octets; UUID 8-4-4-4-12 into 16 octets
 **
+**		  !-		 the skip prefix of a field (!-UL, !-8XL[4], !-AC, !-%I): checked in full, no destination taken;
+**				 the values a field takes before its destination ({#,#}, [#], the cap of !AZ/!AD) are still taken
+**
 **		A NULL destination address checks the field (a string's capacity too) and stores nothing.  A failed field never writes its
 **		destination (an [n] array included); the fields before it are written.
+**
+**		The compiled program is a header (SCAN$PROGHDR) over the caller's array of SCAN$OP; __util$scan_fao_nops() counts
+**		the elements a control string needs.  The interpreter needs no array and has no limit of elements.
 **
 **		No static mutable state, no locale (the digits and the ASCII case folding come from tables), no heap, no errno: thread-safe.
 **		The only C RTL routines are memcpy(), memmove(), memcmp() and memset().
@@ -61,12 +68,20 @@
 **		count return STS$K_ERROR, a NULL string destination still checks the capacity (a dry run gives
 **		the status of the real one).
 **
+**	X.01-01		28-NOV-2026	RRL
+**		StarLet 1.9.1, from the first real user (skshow): the skip prefix !- of a field (no parameter for
+**		its destination); the word end !. (blanks, or a line end or the end of the input ahead); the
+**		program in the caller's storage - SCAN$PROGHDR {nops, cap, ops} replaces SCAN$PROG (a 1.9.0
+**		use of SCAN$PROG no longer compiles), the shared walk s_scan$walk() of __util$scan_fao_compile()
+**		and the new __util$scan_fao_nops(), FAO$K_PRGOVF where the program is full (was FAO$K_BADDIR
+**		past SCAN$K_MAXOPS) or past 65535 elements; SCAN$OP 40 -> 24 bytes (u.t / u.n).
+**
 **--
 */
 
 #define	__MODULE__	"SCANFAO"
-#define	__IDENT__	"X.01-00"
-#define	__REV__		"1.0.0"
+#define	__IDENT__	"X.01-01"
+#define	__REV__		"1.1.0"
 
 #include	<stdarg.h>
 #include	<stdint.h>
@@ -91,6 +106,7 @@ enum	{
 	SCAN$K_OP_EOL,			/* !/ - [CR] LF or the end of the input		*/
 	SCAN$K_OP_COMMENT,		/* !%# - blanks, an optional #..., a line end	*/
 	SCAN$K_OP_REST,			/* !+ - stop here, the rest is the caller's	*/
+	SCAN$K_OP_BOUND,		/* !. - blanks, or a line end / the end ahead	*/
 	SCAN$K_OP_UNS,			/* !U? !Z? - unsigned decimal			*/
 	SCAN$K_OP_SGN,			/* !S? - signed decimal				*/
 	SCAN$K_OP_HEX,			/* !X? - hexadecimal				*/
@@ -108,6 +124,7 @@ enum	{
 #define	SCAN$M_RANGE	0x01		/* {lo,hi} given						*/
 #define	SCAN$M_RANGEPRM	0x02		/* {#,#}: the limits come from the parameter list		*/
 #define	SCAN$M_RPTPRM	0x04		/* [#]: the count comes from the parameter list			*/
+#define	SCAN$M_SKIP	0x08		/* !-: the field is checked, no destination is taken		*/
 
 static	const char	s_noinput [1] = "";	/* Stands for a NULL input of length 0: no arithmetic on NULL	*/
 
@@ -333,7 +350,7 @@ static	int	s_scan$parse (
 		)
 {
 const char	*l_p = *a_pp, *l_q;
-unsigned	l_width = 0, l_haswidth = 0, l_signed = 0;
+unsigned	l_width = 0, l_haswidth = 0, l_signed = 0, l_skip = 0;
 uint64_t	l_lo, l_hi, l_tlo, l_thi;
 char		l_dir;
 
@@ -351,14 +368,17 @@ char		l_dir;
 			return	FAO$K_BADDIR;
 
 		a_op->code = SCAN$K_OP_LIT;
-		a_op->lit = l_p;
-		a_op->litlen = (uint16_t) (l_q - l_p);
+		a_op->u.t.lit = l_p;
+		a_op->u.t.len = (uint16_t) (l_q - l_p);
 		*a_pp = l_q;
 
 		return	STS$K_SUCCESS;
 		}
 
 	l_p++;
+
+	if ( *l_p == '-' )				/* !-: a field without its destination	*/
+		l_skip = 1, l_p++;
 
 	if ( $SCAN_ISDIGIT (*l_p) )
 		{
@@ -369,6 +389,13 @@ char		l_dir;
 				return	FAO$K_BADDIR;
 		}
 
+	/* The skip prefix belongs to the fields only: the numbers, the strings, the addresses	*/
+	if ( l_skip && !( (l_p [0] == 'U') || (l_p [0] == 'Z') || (l_p [0] == 'S') || (l_p [0] == 'X') || (l_p [0] == 'O') || (l_p [0] == 'A')
+		|| ((l_p [0] == '%') && (l_p [1] != '#')) ) )
+		return	FAO$K_BADDIR;
+
+	a_op->flags = l_skip ? SCAN$M_SKIP : 0;
+
 	switch ( (l_dir = *l_p++) )
 		{
 		case '!':
@@ -376,8 +403,8 @@ char		l_dir;
 				return	FAO$K_BADDIR;
 
 			a_op->code = SCAN$K_OP_LIT;
-			a_op->lit = l_p - 1;
-			a_op->litlen = 1;
+			a_op->u.t.lit = l_p - 1;
+			a_op->u.t.len = 1;
 			break;
 
 		case '*':
@@ -385,21 +412,22 @@ char		l_dir;
 				return	FAO$K_BADDIR;
 
 			a_op->code = SCAN$K_OP_CHR;
-			a_op->chr = *l_p++;
-			a_op->litlen = (uint16_t) (l_haswidth ? l_width : 1);
+			a_op->u.t.chr = *l_p++;
+			a_op->u.t.len = (uint16_t) (l_haswidth ? l_width : 1);
 			break;
 
 		case '_':
 			a_op->code = SCAN$K_OP_BLANKS;
-			a_op->litlen = (uint16_t) (l_haswidth ? l_width : 1);
+			a_op->u.t.len = (uint16_t) (l_haswidth ? l_width : 1);
 			break;
 
 		case '/':
 		case '+':
+		case '.':
 			if ( l_haswidth )
 				return	FAO$K_BADDIR;
 
-			a_op->code = (l_dir == '/') ? SCAN$K_OP_EOL : SCAN$K_OP_REST;
+			a_op->code = (l_dir == '/') ? SCAN$K_OP_EOL : (l_dir == '+') ? SCAN$K_OP_REST : SCAN$K_OP_BOUND;
 			break;
 
 		case 'U':
@@ -423,8 +451,8 @@ char		l_dir;
 			a_op->code = l_signed ? SCAN$K_OP_SGN : (l_dir == 'X') ? SCAN$K_OP_HEX : (l_dir == 'O') ? SCAN$K_OP_OCT : SCAN$K_OP_UNS;
 			a_op->width = (uint16_t) l_width;
 			s_scan$type_limits (l_signed, a_op->size, &l_tlo, &l_thi);
-			a_op->lo = l_tlo;
-			a_op->hi = l_thi;
+			a_op->u.n.lo = l_tlo;
+			a_op->u.n.hi = l_thi;
 
 			for ( ;; )				/* Modifiers: {lo,hi} and [n], in any order, each once	*/
 				{
@@ -450,8 +478,8 @@ char		l_dir;
 						: ((l_lo > l_hi) || (l_hi > l_thi)) )
 						return	FAO$K_BADDIR;
 
-					a_op->lo = l_lo;
-					a_op->hi = l_hi;
+					a_op->u.n.lo = l_lo;
+					a_op->u.n.hi = l_hi;
 					a_op->flags |= SCAN$M_RANGE;
 					continue;
 					}
@@ -671,7 +699,7 @@ static	int	s_scan$numeric (
 		SCAN$PRM	*a_prm
 		)
 {
-uint64_t	l_lo = a_op->lo, l_hi = a_op->hi, l_tlo, l_thi, l_val;
+uint64_t	l_lo = a_op->u.n.lo, l_hi = a_op->u.n.hi, l_tlo, l_thi, l_val;
 fao_prm_t	l_arg, l_dst;
 unsigned	l_rpt = a_op->rpt;
 int		l_sts;
@@ -699,7 +727,9 @@ int		l_sts;
 		l_rpt = (unsigned) l_arg;
 		}
 
-	if ( !(1 & (l_sts = s_scan$get_prm (a_prm, &l_dst))) )
+	if ( a_op->flags & SCAN$M_SKIP )
+		l_dst = 0;
+	else if ( !(1 & (l_sts = s_scan$get_prm (a_prm, &l_dst))) )
 		return	l_sts;
 
 	if ( l_rpt == 1 )
@@ -737,12 +767,17 @@ fao_desc_t	*l_dsc;
 		if ( !(1 & (l_sts = s_scan$get_prm (a_prm, &l_cap))) )
 			return	l_sts;
 
-	if ( !(1 & (l_sts = s_scan$get_prm (a_prm, &l_dst))) )
-		return	l_sts;
-
-	if ( a_op->code == SCAN$K_OP_AD )
-		if ( !(1 & (l_sts = s_scan$get_prm (a_prm, &l_lenadr))) )
+	/* !-AZ and !-AD take the capacity (a value), not the addresses	*/
+	if ( a_op->flags & SCAN$M_SKIP )
+		l_dst = 0;
+	else	{
+		if ( !(1 & (l_sts = s_scan$get_prm (a_prm, &l_dst))) )
 			return	l_sts;
+
+		if ( a_op->code == SCAN$K_OP_AD )
+			if ( !(1 & (l_sts = s_scan$get_prm (a_prm, &l_lenadr))) )
+				return	l_sts;
+		}
 
 	if ( a_op->width )
 		{
@@ -1169,25 +1204,25 @@ int		l_sts;
 	switch ( a_op->code )
 		{
 		case SCAN$K_OP_LIT:				/* ASCII letters match either case; every other byte exactly	*/
-			if ( (a_op->litlen == 1) && l_left && ((l_s [a_in->ppos [0]] == a_op->lit [0]) || ($SCAN_FOLD (l_s [a_in->ppos [0]]) == $SCAN_FOLD (a_op->lit [0]))) )
+			if ( (a_op->u.t.len == 1) && l_left && ((l_s [a_in->ppos [0]] == a_op->u.t.lit [0]) || ($SCAN_FOLD (l_s [a_in->ppos [0]]) == $SCAN_FOLD (a_op->u.t.lit [0]))) )
 				return	a_in->ppos [0]++, STS$K_SUCCESS;		/* The common one-byte separator	*/
 
 			/* The input mostly has the case of the control string: one memcmp() first, the folding loop if not	*/
-			if ( (a_op->litlen <= l_left) && !memcmp (l_s + a_in->ppos [0], a_op->lit, a_op->litlen) )
-				return	a_in->ppos [0] += a_op->litlen, STS$K_SUCCESS;
+			if ( (a_op->u.t.len <= l_left) && !memcmp (l_s + a_in->ppos [0], a_op->u.t.lit, a_op->u.t.len) )
+				return	a_in->ppos [0] += a_op->u.t.len, STS$K_SUCCESS;
 
-			for ( l_n = 0; (l_n < a_op->litlen) && (l_n < l_left) && ($SCAN_FOLD (l_s [a_in->ppos [0] + l_n]) == $SCAN_FOLD (a_op->lit [l_n])); l_n++ )
+			for ( l_n = 0; (l_n < a_op->u.t.len) && (l_n < l_left) && ($SCAN_FOLD (l_s [a_in->ppos [0] + l_n]) == $SCAN_FOLD (a_op->u.t.lit [l_n])); l_n++ )
 				;
 
 			a_in->ppos [0] += l_n;
 
-			return	(l_n == a_op->litlen) ? STS$K_SUCCESS : (l_n == l_left) ? FAO$K_EOS : FAO$K_NOMATCH;
+			return	(l_n == a_op->u.t.len) ? STS$K_SUCCESS : (l_n == l_left) ? FAO$K_EOS : FAO$K_NOMATCH;
 
 		case SCAN$K_OP_CHR:
-			for ( l_n = 0; l_n < a_op->litlen; l_n++, a_in->ppos [0]++ )
+			for ( l_n = 0; l_n < a_op->u.t.len; l_n++, a_in->ppos [0]++ )
 				if ( a_in->ppos [0] >= a_in->len )
 					return	FAO$K_EOS;
-				else if ( $SCAN_FOLD (l_s [a_in->ppos [0]]) != $SCAN_FOLD (a_op->chr) )
+				else if ( $SCAN_FOLD (l_s [a_in->ppos [0]]) != $SCAN_FOLD (a_op->u.t.chr) )
 					return	FAO$K_NOMATCH;
 
 			return	STS$K_SUCCESS;
@@ -1198,7 +1233,7 @@ int		l_sts;
 
 			a_in->ppos [0] += l_n;
 
-			if ( l_n < a_op->litlen )
+			if ( l_n < a_op->u.t.len )
 				return	(l_n == l_left) ? FAO$K_EOS : FAO$K_NOMATCH;
 
 			return	STS$K_SUCCESS;
@@ -1211,6 +1246,17 @@ int		l_sts;
 
 		case SCAN$K_OP_REST:
 			return	SCAN$K_STOP;
+
+		case SCAN$K_OP_BOUND:			/* Blanks (taken), or a CR, a LF, the end (left in place)	*/
+			if ( !l_left || (l_s [a_in->ppos [0]] == '\r') || (l_s [a_in->ppos [0]] == '\n') )
+				return	STS$K_SUCCESS;
+
+			for ( l_n = 0; (l_n < l_left) && $SCAN_ISBLANK (l_s [a_in->ppos [0] + l_n]); l_n++ )
+				;
+
+			a_in->ppos [0] += l_n;
+
+			return	l_n ? STS$K_SUCCESS : FAO$K_NOMATCH;
 
 		case SCAN$K_OP_UNS:
 		case SCAN$K_OP_SGN:
@@ -1225,7 +1271,9 @@ int		l_sts;
 			return	s_scan$string (a_op, a_in, a_prm);
 
 		default:				/* The address directives: one destination each	*/
-			if ( !(1 & (l_sts = s_scan$get_prm (a_prm, &l_dst))) )
+			if ( a_op->flags & SCAN$M_SKIP )
+				l_dst = 0;
+			else if ( !(1 & (l_sts = s_scan$get_prm (a_prm, &l_dst))) )
 				return	l_sts;
 
 			switch ( a_op->code )
@@ -1380,54 +1428,154 @@ va_list		l_ap;
 
 /*
 **++
-**  FUNCTIONAL DESCRIPTION:
+**  S_SCAN$WALK - decode a whole control string: into an array of elements, or only to count them.
 **
-**	UTIL$SCAN_FAO_COMPILE - decode a control string once into a program for __util$scan_fao_runl/c().  Every
-**	fault of the control string is found here, whatever input comes later.
+**  INPUT:
+**	a_ctl	- the control string
+**	a_ops	- the array of elements; NULL - count only (each element is decoded into a scratch one)
+**	a_cap	- the elements a_ops holds (not looked at for a NULL a_ops: the limit is then UINT16_MAX)
 **
-**  FORMAL PARAMETERS:
+**  OUTPUT:
+**	*a_nops	- the number of elements, on success
+**	*a_pos	- (may be NULL) on a failure: the offset of the element that is bad or does not fit
 **
-**	a_ctl:		zero-terminated control string; it must outlive the program (the literals point into it)
-**	a_prog:		receives the program; read-only afterwards, may be shared by threads
-**	a_pos:		(may be NULL) on FAO$K_BADDIR - the offset of the bad element in the control string
-**
-**  RETURN VALUE:
-**
-**	STS$K_SUCCESS; FAO$K_BADDIR - a bad directive, more than SCAN$K_MAXOPS elements, !+ not at the end (the
-**	program is left empty: run, it matches only an empty input); STS$K_ERROR - a_ctl or a_prog is NULL
-**
+**  RETURN:
+**	STS$K_SUCCESS, FAO$K_BADDIR, FAO$K_PRGOVF
 **--
 */
-int	__util$scan_fao_compile (
+static	int	s_scan$walk (
 	const	char		*a_ctl,
-		SCAN$PROG	*a_prog,
+		SCAN$OP		*a_ops,
+		unsigned	a_cap,
+		unsigned	*a_nops,
 		size_t		*a_pos
 		)
 {
 const char	*l_p = a_ctl, *l_at;
+SCAN$OP		l_scratch, *l_op;
+unsigned	l_n = 0;
+int		l_sts = STS$K_SUCCESS;
 
-	if ( !a_ctl || !a_prog )
-		return	STS$K_ERROR;
-
-	a_prog->nops = 0;
+	if ( !a_ops )
+		a_cap = UINT16_MAX;
 
 	while ( *l_p )
 		{
 		l_at = l_p;
 
-		if ( (a_prog->nops >= SCAN$K_MAXOPS) || !(1 & s_scan$parse (&l_p, &a_prog->ops [a_prog->nops]))
-			|| ((a_prog->ops [a_prog->nops++].code == SCAN$K_OP_REST) && *l_p) )
-			{
-			a_prog->nops = 0;
+		if ( l_n >= a_cap )
+			l_sts = FAO$K_PRGOVF;
+		else	{
+			l_op = a_ops ? &a_ops [l_n] : &l_scratch;
 
+			if ( !(1 & s_scan$parse (&l_p, l_op)) || ((l_op->code == SCAN$K_OP_REST) && *l_p) )
+				l_sts = FAO$K_BADDIR;
+			}
+
+		if ( !(1 & l_sts) )
+			{
 			if ( a_pos )
 				*a_pos = (size_t) (l_at - a_ctl);
 
-			return	FAO$K_BADDIR;
+			return	l_sts;
 			}
+
+		l_n++;
 		}
 
+	*a_nops = l_n;
+
 	return	STS$K_SUCCESS;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	UTIL$SCAN_FAO_COMPILE - decode a control string once into a program for __util$scan_fao_runl/c().  Every
+**	fault of the control string is found here, whatever input comes later.  The elements go to the caller's
+**	array of the program ($SCAN_PROG, $SCAN_PROG_STATIC, $SCAN_PROG_INIT).
+**
+**  FORMAL PARAMETERS:
+**
+**	a_ctl:		zero-terminated control string; it must outlive the program (the literals point into it)
+**	a_prog:		the program: a_prog->ops and a_prog->cap are the caller's array, a_prog->nops receives the
+**			number of elements; read-only afterwards, may be shared by threads
+**	a_pos:		(may be NULL) on FAO$K_BADDIR - the offset of the bad element in the control string, on
+**			FAO$K_PRGOVF - the offset of the first element that does not fit
+**
+**  RETURN VALUE:
+**
+**	STS$K_SUCCESS; FAO$K_BADDIR - a bad directive, !+ not at the end; FAO$K_PRGOVF - more elements than
+**	a_prog->cap (__util$scan_fao_nops() tells how many); on both the program is left empty (run, it
+**	matches only an empty input); STS$K_ERROR - a_ctl or a_prog is NULL, a_prog->ops is NULL with a
+**	non-zero a_prog->cap
+**
+**--
+*/
+int	__util$scan_fao_compile (
+	const	char		*a_ctl,
+		SCAN$PROGHDR	*a_prog,
+		size_t		*a_pos
+		)
+{
+unsigned	l_n = 0;
+int		l_sts;
+
+	if ( !a_ctl || !a_prog || (!a_prog->ops && a_prog->cap) )
+		return	STS$K_ERROR;
+
+	a_prog->nops = 0;
+
+	/* A zero capacity (a SCAN$PROGHDR zeroed, not declared by $SCAN_PROG) has no array: the first element overflows	*/
+	if ( !a_prog->ops )
+		{
+		if ( !*a_ctl )
+			return	STS$K_SUCCESS;
+
+		if ( a_pos )
+			*a_pos = 0;
+
+		return	FAO$K_PRGOVF;
+		}
+
+	if ( 1 & (l_sts = s_scan$walk (a_ctl, a_prog->ops, a_prog->cap, &l_n, a_pos)) )
+		a_prog->nops = (uint16_t) l_n;
+
+	return	l_sts;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	UTIL$SCAN_FAO_NOPS - the number of elements a control string compiles into: the capacity its
+**	SCAN$PROGHDR needs.  The whole control string is checked, as by __util$scan_fao_compile().
+**
+**  FORMAL PARAMETERS:
+**
+**	a_ctl:		zero-terminated control string
+**	a_nops:		receives the number of elements, on success
+**	a_pos:		(may be NULL) on FAO$K_BADDIR - the offset of the bad element in the control string, on
+**			FAO$K_PRGOVF - the offset of the element 65536
+**
+**  RETURN VALUE:
+**
+**	STS$K_SUCCESS; FAO$K_BADDIR - as __util$scan_fao_compile(); FAO$K_PRGOVF - more than 65535 elements;
+**	STS$K_ERROR - a_ctl or a_nops is NULL
+**
+**--
+*/
+int	__util$scan_fao_nops (
+	const	char		*a_ctl,
+		unsigned	*a_nops,
+		size_t		*a_pos
+		)
+{
+	if ( !a_ctl || !a_nops )
+		return	STS$K_ERROR;
+
+	return	s_scan$walk (a_ctl, NULL, 0, a_nops, a_pos);
 }
 
 /*
@@ -1444,12 +1592,13 @@ const char	*l_p = a_ctl, *l_at;
 **  RETURN VALUE:
 **
 **	As __util$scan_faol(); FAO$K_BADDIR only for limits or a count from the parameter list that do not fit;
-**	STS$K_ERROR - a_prog is NULL, or a NULL as for __util$scan_faol()
+**	STS$K_ERROR - a_prog is NULL, a_prog->nops is more than a_prog->cap or not 0 with a NULL a_prog->ops,
+**	or a NULL as for __util$scan_faol()
 **
 **--
 */
 int	__util$scan_fao_runl (
-	const	SCAN$PROG	*a_prog,
+	const	SCAN$PROGHDR	*a_prog,
 	const	char		*a_src,
 		size_t		a_srclen,
 		size_t		*a_pos,
@@ -1462,7 +1611,8 @@ SCAN$IN		l_in = { a_src, a_srclen, &l_pos };
 SCAN$PRM	l_prm = { a_prmlst, a_prmcnt, 0 };
 int		l_sts = STS$K_SUCCESS;
 
-	if ( !a_prog || (!a_src && a_srclen) || (a_prmcnt < 0) || (!a_prmlst && a_prmcnt) || (a_prog->nops > SCAN$K_MAXOPS) )
+	if ( !a_prog || (!a_src && a_srclen) || (a_prmcnt < 0) || (!a_prmlst && a_prmcnt)
+		|| (a_prog->nops > a_prog->cap) || (!a_prog->ops && a_prog->nops) )
 		return	STS$K_ERROR;
 
 	if ( !a_src )
@@ -1488,7 +1638,7 @@ int		l_sts = STS$K_SUCCESS;
 **--
 */
 int	__util$scan_fao_runc (
-	const	SCAN$PROG	*a_prog,
+	const	SCAN$PROGHDR	*a_prog,
 	const	char		*a_src,
 		size_t		a_srclen,
 		size_t		*a_pos,

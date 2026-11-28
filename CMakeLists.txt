@@ -208,13 +208,32 @@
 #					limits, the column of the error, literals case-insensitive (ASCII), the
 #					typed destination wrappers; the codes NOMATCH ... TOOLONG.  Tests
 #					scan_fao and scan_fao_types (a wrong destination type must not compile).
+#		28-NOV-2026	RRL	VERSION -> 1.9.1. SCAN_FAO from the feedback of its first user (skshow),
+#					scanfao.c X.01-01, starlet.h X.01-07: the skip prefix of a field (a field
+#					checked in full, no destination parameter), the word end directive (blanks,
+#					or a line end or the end of the input ahead), the compiled program in the
+#					caller's storage. API CHANGE: the type SCAN_PROG is replaced by
+#					SCAN_PROGHDR, a header (nops, cap, ops) over an array of SCAN_OP the
+#					caller declares with the SCAN_PROG / SCAN_PROG_STATIC macros; a 1.9.0
+#					declaration no longer compiles (on purpose), nor does a capacity
+#					outside 1..65535 (see the reference manual 3.3.11); scan_fao_nops()
+#					counts the elements; the code PRGOVF (0x5a) where the program is
+#					full; SCAN_OP 40 -> 24 bytes.
+#					Also in 1.9.1: FAO_C casts a pointer through uintptr_t (no pointer/int
+#					cast warnings on 32-bit targets; a 32-bit pointer is now zero-extended)
+#					and !AS/!AZ/!AC/!AD cast it back the same way; !SQ of INT64_MIN without
+#					signed overflow (TheWorks 48-92); __util$getmsg() searches with a key of
+#					the record type (clang UBSan: the compare read a 4-octet key as a record);
+#					test_params endian-neutral, test_tlv clean on MIPS; a second workflow,
+#					compilers.yml: gcc 12/13/14, clang, -m32, armhf, MIPS (both byte
+#					orders), mips64el, riscv64, ppc64el under qemu, macOS, MinGW, MSVC.
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.9.0 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.9.1 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.
