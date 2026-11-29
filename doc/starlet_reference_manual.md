@@ -3843,9 +3843,10 @@ int l_n = $MIN(l_avail, (int) sizeof(l_buf));
 **Format**
 
 ```c
-inline static int __util$isinrange (int x, int __min__, int __max__ );
+#define	$ISINRANGE(x, __min__, __max__)	/* __util$isinrange64() over the 64-bit images of the operands */
 
-#define	$ISINRANGE(x, __min__, __max__)	__util$isinrange(x, (__min__), (__max__))
+inline static int __util$isinrange64 (uint64_t x, int x_us, uint64_t __min__, int min_us, uint64_t __max__, int max_us);
+inline static int __util$isinrange (int x, int __min__, int __max__ );
 ```
 
 **Returns**
@@ -3854,12 +3855,22 @@ inline static int __util$isinrange (int x, int __min__, int __max__ );
 
 **Arguments**
 
-- *x* -- `int`; read only; by value. The value.
-- *__min__*, *__max__* -- `int`; read only; by value. The borders; given in either order.
+- *x* -- any integer type; read only; by value. The value.
+- *__min__*, *__max__* -- any integer types; read only; by value. The borders; given in either order.
 
 **Description**
 
-The borders are in the range.
+The borders are in the range. Each operand is compared with its own type and sign: the macro hands
+`__util$isinrange64()` the 64-bit image of each operand (a signed one sign-extended, an unsigned one
+zero-extended) and a flag "of an unsigned type". So a 64-bit or an unsigned value is not cut to
+`int`, and -1 stays below 0 even against an unsigned border: `$ISINRANGE(0x100000005LL, 1, 10)` is 0,
+`$ISINRANGE(0xFFFFFFFFu, -5, 5)` is 0, `$ISINRANGE(-1, 0, UINT64_MAX)` is 0. For `int` operands the
+results are those of the `int` routine. Each argument is evaluated once.
+
+Before 1.9.1 (V.01-34ECO05 of `utility_routines`) the macro called `__util$isinrange()`, which takes
+`int`: a wider value lost its upper bits (0x100000005 was taken for 5) and an unsigned one above
+`INT_MAX` became negative. `__util$isinrange()` itself is still there, with `int` arguments, for the
+programs that call it by name.
 
 **Example**
 
@@ -3875,9 +3886,9 @@ if ( !$ISINRANGE(l_port, 1, 65535) )
 **Format**
 
 ```c
-inline static int __util$isinrange2 (int x, int __min__, int __max__ );
+#define	$ISINRANGE2(x, __min__, __max__)	/* the same as $ISINRANGE: __util$isinrange64() */
 
-#define	$ISINRANGE2(x, __min__, __max__)	__util$isinrange2(x, (__min__), (__max__))
+inline static int __util$isinrange2 (int x, int __min__, int __max__ );
 ```
 
 **Returns**
@@ -3886,11 +3897,12 @@ inline static int __util$isinrange2 (int x, int __min__, int __max__ );
 
 **Arguments**
 
-As `__util$isinrange()`.
+As `$ISINRANGE`: the macro takes any integer types; `__util$isinrange2()` takes `int`.
 
 **Description**
 
-The borders are in the range, as in `__util$isinrange()`, and may be given in either order. In
+`$ISINRANGE2` is the same test as `$ISINRANGE`, with any integer operands (since 1.9.1). The
+borders are in the range, as in `__util$isinrange()`, and may be given in either order. In
 1.6.11 this routine excluded the borders, against the comment of the header, which said that they
 were included; the code now does what the comment said. A program that relied on the strict test
 must write it by hand: `(x > lo) && (x < hi)`.
@@ -6085,7 +6097,7 @@ skipped). In the table, "error" is `STS$K_ERROR`.
 |---|---|---|
 | `CLI$K_FILE` | 1 | None; any text |
 | `CLI$K_DATE` | 2 | Strict. `dd-mm-yyyy` (one or two digits for the day and the month, up to four for the year, a year of at least 1), then optionally a separator (`-`, a blank or `T`) and `hh:mm` or `hh:mm:ss`. The month, the day (with the leap-year rule) and the time of day are checked; text after the value is an error |
-| `CLI$K_NUM` | 3 | An unsigned number: `strtoull` with base 0 must consume all the text, with no range error: decimal, octal (leading 0) and hexadecimal (leading 0x). A minus sign or a leading blank is an error |
+| `CLI$K_NUM` | 3 | An unsigned number: `strtoull` with base 0 must consume all the text, with no range error: decimal, octal (leading 0) and hexadecimal (leading 0x or 0X). A leading `+` is taken (`+5`). A minus sign or a leading blank (a space, a tab, a CR, a LF, a VT or a FF) is an error. With `CLI$M_OPSIGNAL` the refusal says what is expected: `Value '12x' is not a number: expected an unsigned decimal number, a hexadecimal one with 0x or an octal one with a leading 0`; a number of more than 64 bits: `Value '...' is out of range: an unsigned number of at most 64 bits is expected` |
 | `CLI$K_IPV4` | 4 | `inet_pton(AF_INET)` must succeed (strict dotted decimal) |
 | `CLI$K_IPV6` | 5 | `inet_pton(AF_INET6)` must succeed |
 | `CLI$K_OPT` | 7 | None; a flag. A value, if given, is stored and not checked |
@@ -7456,8 +7468,8 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `ILE2, ILE3, $ILE2INI, $ILE3INI, $ILENULL` | Item list structures; `$ILE3INI` is a statement macro | utility_routines | 2 |
 | `$INSQHEAD` | Macro form of __util$insqhead | utility_routines | 2 |
 | `$INSQTAIL` | Macro form of __util$insqtail | utility_routines | 2 |
-| `$ISINRANGE` | Macro form of __util$isinrange | utility_routines | 2 |
-| `$ISINRANGE2` | Macro form of __util$isinrange2 | utility_routines | 2 |
+| `$ISINRANGE` | Range test of any integer operands, over __util$isinrange64 | utility_routines | 2 |
+| `$ISINRANGE2` | The same test as $ISINRANGE | utility_routines | 2 |
 | `KWDENT` | Structure: a keyword table entry | utility_routines | 2 |
 | `$LOCK_LONG` | Macro form of __util$lockspin | utility_routines | 2 |
 | `$LOG` | Macro: write a log record at the call site; returns the severity | utility_routines | 2 |
@@ -7543,6 +7555,7 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `__util$insqtail` | Insert an entry at the tail of a queue | utility_routines | 2 |
 | `__util$isinrange` | Test that a value lies in a range, borders included | utility_routines | 2 |
 | `__util$isinrange2` | Test that a value lies in a range, borders included, in either order | utility_routines | 2 |
+| `__util$isinrange64` | The range test behind $ISINRANGE: 64-bit images of the operands with their signs | utility_routines | 2 |
 | `__util$iszero` | Test a buffer for all zero octets | utility_routines | 2 |
 | `UTIL$K_LOOKUP_ABBREV` | Option of __util$lookup_key: allow abbreviations | utility_routines | 2 |
 | `UTIL$K_LOOKUP_NCASE` | Option of __util$lookup_key: ignore case | utility_routines | 2 |

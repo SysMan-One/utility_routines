@@ -81,6 +81,12 @@
 **				above 0x80000000 is now zero-extended to 64 bits, no longer sign-extended; C++ and
 **				non-GNU C keep the plain cast.
 **
+**	29-NOV-2026	RRL	1.9.1 (TheWorks 48-121): $ISINRANGE/$ISINRANGE2 compare in 64 bits with the sign of each operand
+**				(__util$isinrange64()): a 64-bit or an unsigned value is no longer cut to int, the results for int
+**				operands are the same; __util$isinrange()/__util$isinrange2() of int stay for direct callers.
+**				__util$trim() gives isspace() an unsigned char (a byte above 127 was undefined behaviour) and
+**				checks the length before it reads an octet (an all-blank text of <srclen> octets read one past it).
+**
 */
 
 #if _WIN32
@@ -104,6 +110,7 @@ extern "C" {
 
 #include	<stdio.h>
 #include	<stddef.h>
+#include	<stdint.h>
 #include	<assert.h>
 #include	<time.h>
 #include	<ctype.h>
@@ -1178,8 +1185,52 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 	return ( (x < left) || ( x > right ) ) ? 0 : 1;
 }
 
-/* Return result of checking value between two borders: min and max	*/
-#define	$ISINRANGE(x, __min__, __max__)	__util$isinrange(x, (__min__), (__max__))
+/*
+**  __util$isinrange64 - the closed-range test of $ISINRANGE/$ISINRANGE2, exact for any integer operands of up to 64 bits.
+**
+**  Each operand comes as its 64-bit image and a flag "of an unsigned type": a signed operand is sign-extended
+**  (int -1 -> 0xFFFFFFFFFFFFFFFF, flag 0), an unsigned one zero-extended (flag 1), so -1 stays below 0 and
+**  UINT64_MAX above INT64_MAX whatever the types of the value and of the borders are.
+**
+**  __UTIL$ISUNSIGNED(x): 1 if <x> is of an unsigned type of int rank or wider (unsigned char/short promote to
+**  int and need no flag: their values fit; "+ 0" promotes an enum, so C++ does not warn of an enum and an int in ?:).
+**  <x> sits in the arm of ?: that is never taken: it gives the type
+**  and is NOT evaluated, so the macros below evaluate each argument once.
+*/
+#define	__UTIL$ISUNSIGNED(x)	((((0) ? (x) + 0 : 0) - 1) > 0)
+#define	__UTIL$TOU64(x)		(__UTIL$ISUNSIGNED(x) ? (uint64_t) (x) : (uint64_t) (int64_t) (x))
+
+/* 1 if a < b, each taken with its sign: an operand of a signed type with the top bit set is negative */
+inline static int __util$lt64 (uint64_t a, int a_us, uint64_t b, int b_us)
+{
+int	l_aneg = !a_us && (a >> 63), l_bneg = !b_us && (b >> 63);
+
+	if ( l_aneg != l_bneg )
+		return	l_aneg;
+
+	return	a < b;					/* Same sign: two's complement keeps the order of two negatives */
+}
+
+/* 1 if x is in [min; max], the borders included and given in either order; 0 - out of range */
+inline static int __util$isinrange64 (uint64_t x, int x_us, uint64_t __min__, int min_us, uint64_t __max__, int max_us)
+{
+uint64_t	l_t;
+int		l_tus;
+
+	if ( __util$lt64(__max__, max_us, __min__, min_us) )
+		{
+		l_t = __min__, __min__ = __max__, __max__ = l_t;
+		l_tus = min_us, min_us = max_us, max_us = l_tus;
+		}
+
+	return	!__util$lt64(x, x_us, __min__, min_us) && !__util$lt64(__max__, max_us, x, x_us);
+}
+
+#define	__UTIL$ISINRANGE64(x, __min__, __max__)	__util$isinrange64(__UTIL$TOU64(x), __UTIL$ISUNSIGNED(x),		\
+	__UTIL$TOU64(__min__), __UTIL$ISUNSIGNED(__min__), __UTIL$TOU64(__max__), __UTIL$ISUNSIGNED(__max__))
+
+/* Return result of checking value between two borders: min and max, of any integer types (no longer cut to int) */
+#define	$ISINRANGE(x, __min__, __max__)	__UTIL$ISINRANGE64(x, __min__, __max__)
 
 
 /* Return a result of checking value in the given range, the borders [min; max] included (in any
@@ -1192,8 +1243,8 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 	return ( (x < left) || ( x > right ) ) ? 0 : 1;
 }
 
-/* Return result of checking value between two borders: min and max	*/
-#define	$ISINRANGE2(x, __min__, __max__)	__util$isinrange2(x, (__min__), (__max__))
+/* Return result of checking value between two borders: min and max, of any integer types; the same test as $ISINRANGE */
+#define	$ISINRANGE2(x, __min__, __max__)	__UTIL$ISINRANGE64(x, __min__, __max__)
 
 
 /* Return value bound to left or right border eg. x = [min; max]	*/
@@ -1910,7 +1961,7 @@ char *	cp;
 	/*
 	 * Trim all space and tabs at begin of the string ...
 	 */
-	for (count = 0, cp = src; isspace (*cp) && (count < srclen); count++, cp++);
+	for (count = 0, cp = src; (count < srclen) && isspace ((unsigned char) *cp); count++, cp++);
 
 	if ( count )
 		{
@@ -1924,7 +1975,7 @@ char *	cp;
 	/*
 	 * Trim spaces at end of string ...
 	 */
-	for (count = 0, cp = src + srclen; isspace (*(--cp)) && (count < srclen); count++);
+	for (count = 0, cp = src + srclen; (count < srclen) && isspace ((unsigned char) *(--cp)); count++);
 
 	if ( count )
 		{

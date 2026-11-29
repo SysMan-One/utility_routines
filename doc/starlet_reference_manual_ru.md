@@ -3839,9 +3839,10 @@ int l_n = $MIN(l_avail, (int) sizeof(l_buf));
 **Формат**
 
 ```c
-inline static int __util$isinrange (int x, int __min__, int __max__ );
+#define	$ISINRANGE(x, __min__, __max__)	/* __util$isinrange64() над 64-битными образами операндов */
 
-#define	$ISINRANGE(x, __min__, __max__)	__util$isinrange(x, (__min__), (__max__))
+inline static int __util$isinrange64 (uint64_t x, int x_us, uint64_t __min__, int min_us, uint64_t __max__, int max_us);
+inline static int __util$isinrange (int x, int __min__, int __max__ );
 ```
 
 **Возвращает**
@@ -3850,13 +3851,23 @@ inline static int __util$isinrange (int x, int __min__, int __max__ );
 
 **Аргументы**
 
-- *x* -- `int`; только чтение; по значению. Значение.
-- *__min__*, *__max__* -- `int`; только чтение; по значению. Границы; можно задавать в любом
-  порядке.
+- *x* -- любой целый тип; только чтение; по значению. Значение.
+- *__min__*, *__max__* -- любые целые типы; только чтение; по значению. Границы; можно задавать в
+  любом порядке.
 
 **Описание**
 
-Границы входят в диапазон.
+Границы входят в диапазон. Каждый операнд сравнивается со своим типом и знаком: макрос передаёт
+`__util$isinrange64()` 64-битный образ каждого операнда (знаковый расширяется знаком, беззнаковый --
+нулями) и признак «беззнакового типа». Поэтому 64-битное или беззнаковое значение не обрезается до
+`int`, а -1 остаётся меньше 0 даже против беззнаковой границы: `$ISINRANGE(0x100000005LL, 1, 10)`
+даёт 0, `$ISINRANGE(0xFFFFFFFFu, -5, 5)` -- 0, `$ISINRANGE(-1, 0, UINT64_MAX)` -- 0. Для операндов
+`int` результаты те же, что у рутины над `int`. Каждый аргумент вычисляется один раз.
+
+До 1.9.1 (V.01-34ECO05 модуля `utility_routines`) макрос вызывал `__util$isinrange()`, которая
+принимает `int`: у более широкого значения терялись старшие биты (0x100000005 принималось за 5), а
+беззнаковое больше `INT_MAX` становилось отрицательным. Сама `__util$isinrange()` осталась, с
+аргументами `int`, для программ, которые вызывают её по имени.
 
 **Пример**
 
@@ -3872,9 +3883,9 @@ if ( !$ISINRANGE(l_port, 1, 65535) )
 **Формат**
 
 ```c
-inline static int __util$isinrange2 (int x, int __min__, int __max__ );
+#define	$ISINRANGE2(x, __min__, __max__)	/* то же, что $ISINRANGE: __util$isinrange64() */
 
-#define	$ISINRANGE2(x, __min__, __max__)	__util$isinrange2(x, (__min__), (__max__))
+inline static int __util$isinrange2 (int x, int __min__, int __max__ );
 ```
 
 **Возвращает**
@@ -3883,11 +3894,12 @@ inline static int __util$isinrange2 (int x, int __min__, int __max__ );
 
 **Аргументы**
 
-Как у `__util$isinrange()`.
+Как у `$ISINRANGE`: макрос принимает любые целые типы; `__util$isinrange2()` -- `int`.
 
 **Описание**
 
-Границы входят в диапазон, как в `__util$isinrange()`, и могут задаваться в любом порядке. В 1.6.11
+`$ISINRANGE2` -- та же проверка, что `$ISINRANGE`, с любыми целыми операндами (с 1.9.1). Границы
+входят в диапазон, как в `__util$isinrange()`, и могут задаваться в любом порядке. В 1.6.11
 эта рутина исключала границы, вопреки комментарию заголовка, где говорилось, что они включены; теперь
 код делает то, что сказано в комментарии. Программа, полагавшаяся на строгую проверку, должна
 написать её вручную: `(x > lo) && (x < hi)`.
@@ -5740,7 +5752,7 @@ typedef struct __cli_ctx__ {
 |---|---|---|
 | `CLI$K_FILE` | 1 | Нет; любой текст |
 | `CLI$K_DATE` | 2 | Строгая. `dd-mm-yyyy` (одна или две цифры для дня и месяца, до четырёх для года, год не менее 1), затем необязательно разделитель (`-`, пробел или `T`) и `hh:mm` либо `hh:mm:ss`. Проверяются месяц, день (с правилом високосного года) и время суток; текст после значения -- ошибка |
-| `CLI$K_NUM` | 3 | Беззнаковое число: `strtoull` с основанием 0 должна потребить весь текст без ошибки диапазона: десятичное, восьмеричное (ведущий 0) и шестнадцатеричное (ведущие 0x). Знак минус или ведущий пробел -- ошибка |
+| `CLI$K_NUM` | 3 | Беззнаковое число: `strtoull` с основанием 0 должна потребить весь текст без ошибки диапазона: десятичное, восьмеричное (ведущий 0) и шестнадцатеричное (ведущие 0x или 0X). Ведущий `+` принимается (`+5`). Знак минус или ведущий пробельный символ (пробел, табуляция, CR, LF, VT или FF) -- ошибка. С `CLI$M_OPSIGNAL` отказ говорит, что ожидается: `Value '12x' is not a number: expected an unsigned decimal number, a hexadecimal one with 0x or an octal one with a leading 0`; число больше 64 бит: `Value '...' is out of range: an unsigned number of at most 64 bits is expected` |
 | `CLI$K_IPV4` | 4 | `inet_pton(AF_INET)` должна завершиться успешно (строгая десятичная запись с точками) |
 | `CLI$K_IPV6` | 5 | `inet_pton(AF_INET6)` должна завершиться успешно |
 | `CLI$K_OPT` | 7 | Нет; флаг. Значение, если задано, сохраняется и не проверяется |
@@ -6911,8 +6923,8 @@ $FAC (MY$_NOFILE) == 0x20;
 | `ILE2, ILE3, $ILE2INI, $ILE3INI, $ILENULL` | Структуры списков элементов; `$ILE3INI` -- макрос-оператор | utility_routines | 2 |
 | `$INSQHEAD` | Макро-форма __util$insqhead | utility_routines | 2 |
 | `$INSQTAIL` | Макро-форма __util$insqtail | utility_routines | 2 |
-| `$ISINRANGE` | Макро-форма __util$isinrange | utility_routines | 2 |
-| `$ISINRANGE2` | Макро-форма __util$isinrange2 | utility_routines | 2 |
+| `$ISINRANGE` | Проверка диапазона для любых целых операндов, через __util$isinrange64 | utility_routines | 2 |
+| `$ISINRANGE2` | Та же проверка, что $ISINRANGE | utility_routines | 2 |
 | `KWDENT` | Структура: запись таблицы ключевых слов | utility_routines | 2 |
 | `$LOCK_LONG` | Макро-форма __util$lockspin | utility_routines | 2 |
 | `$LOG` | Макрос: запись в журнал в месте вызова; возвращает серьёзность | utility_routines | 2 |
@@ -6998,6 +7010,7 @@ $FAC (MY$_NOFILE) == 0x20;
 | `__util$insqtail` | Вставка элемента в хвост очереди | utility_routines | 2 |
 | `__util$isinrange` | Проверка, что значение лежит в диапазоне, границы включены | utility_routines | 2 |
 | `__util$isinrange2` | Проверка, что значение лежит в диапазоне, границы включены, в любом порядке | utility_routines | 2 |
+| `__util$isinrange64` | Проверка диапазона за $ISINRANGE: 64-битные образы операндов с их знаками | utility_routines | 2 |
 | `__util$iszero` | Проверка, что все октеты буфера нулевые | utility_routines | 2 |
 | `UTIL$K_LOOKUP_ABBREV` | Параметр __util$lookup_key: разрешить сокращения | utility_routines | 2 |
 | `UTIL$K_LOOKUP_NCASE` | Параметр __util$lookup_key: игнорировать регистр | utility_routines | 2 |

@@ -1,6 +1,6 @@
 #define	__MODULE__	"CLI_ROUTINES"
-#define	__IDENT__	"X.00-17ECO1"
-#define	__REV__		"0.17.1"
+#define	__IDENT__	"X.00-17ECO02"
+#define	__REV__		"0.17.2"
 
 /*
 **++
@@ -65,6 +65,10 @@
 **	31-OCT-2026	CLD	X.00-17 : StarLet 1.7.0 DCL parsing rules: verb abbreviation (full name wins, unique prefix selects, synonyms never ambiguous),
 **				"Too many parameters", /HELP of a sub-verb, CLI$K_KWD stored as the full keyword and new __cli$get_keyword(), unknown /NAME or --name
 **				always an error, quiet STS$K_ERROR "absent" in __cli$get_value(), stricter CLI$K_DATE/CLI$K_NUM, __cli$show_verbs() lists a sub-verb table once.
+**
+**	29-NOV-2026	RRL	X.00-17ECO02 : StarLet 1.9.1 (TheWorks 48-121): a refused CLI$K_NUM value is reported with what is expected (an unsigned
+**				decimal, 0x hexadecimal or 0 octal number; one of more than 64 bits as out of range), through $LOG_FAO; any leading blank
+**				(isspace(): LF, CR, VT, FF too, not only SP and HT) is refused - strtoull() skipped it, so "\n5" was taken for 5.
 **
 **--
 */
@@ -264,20 +268,26 @@ const char	*a_val = *a_valp;
 			{
 			char	*l_end = NULL;
 
-			/* The values are unsigned: strtoull() would wrap "-1" to ULLONG_MAX and skip a leading blank;
-			** neither is a number here. A range overflow (ERANGE) and trailing junk are errors too.
+			/* The values are unsigned: strtoull() would wrap "-1" to ULLONG_MAX and skip any leading blank
+			** (isspace(): SP, HT, LF, VT, FF, CR); neither is a number here. Trailing junk is an error too,
+			** a range overflow (ERANGE) is told apart.  A leading '+' is taken, as strtoull() takes it.
 			*/
-			if ( (*a_val == '-') || (*a_val == ' ') || (*a_val == '\t') )
+			if ( (*a_val == '-') || isspace((unsigned char) *a_val) )
 				return	(clictx->opts & CLI$M_OPSIGNAL)
-					? $LOG(STS$K_ERROR, "Value '%s' is not a valid unsigned number", a_val)
+					? $LOG_FAO(STS$K_ERROR, "Value '!AZ' is not a number: expected an unsigned decimal number, a hexadecimal one with 0x or an octal one with a leading 0", a_val)
 					: STS$K_ERROR;
 
 			errno = 0;
 			strtoull(a_val, &l_end, 0);
 
-			if ( (errno == ERANGE) || (l_end == a_val) || (l_end && *l_end) )
+			if ( (l_end == a_val) || (l_end && *l_end) )
 				return	(clictx->opts & CLI$M_OPSIGNAL)
-					? $LOG(STS$K_ERROR, "Value '%s' is not a valid number", a_val)
+					? $LOG_FAO(STS$K_ERROR, "Value '!AZ' is not a number: expected an unsigned decimal number, a hexadecimal one with 0x or an octal one with a leading 0", a_val)
+					: STS$K_ERROR;
+
+			if ( errno == ERANGE )
+				return	(clictx->opts & CLI$M_OPSIGNAL)
+					? $LOG_FAO(STS$K_ERROR, "Value '!AZ' is out of range: an unsigned number of at most 64 bits is expected", a_val)
 					: STS$K_ERROR;
 			}
 			break;

@@ -1467,9 +1467,11 @@ l_items[2] = (ILE3) { 0 };
 ## 6.9 Small Things
 
 * `$ARRSZ(a)` - the number of elements of an array.
-* `$MIN(x, y)`, `$MAX(x, y)`, `$RANGE(x, lo, hi)`, `$ISINRANGE(x, lo, hi)` - on `int`s.
-  `$ISINRANGE2` is the same test; both include the borders, in whatever order they are given
-  (`__util$isinrange2` left the borders out until 1.7.0, against its own comment).
+* `$MIN(x, y)`, `$MAX(x, y)`, `$RANGE(x, lo, hi)` - on `int`s.
+* `$ISINRANGE(x, lo, hi)` - on any integer types (since 1.9.1): each operand is compared with its
+  own sign and width, so a 64-bit or an unsigned value is not cut to `int` and -1 stays below an
+  unsigned 0. `$ISINRANGE2` is the same test; both include the borders, in whatever order they are
+  given (`__util$isinrange2` left the borders out until 1.7.0, against its own comment).
 * `__util$iszero(buf, n)` - `STS$K_SUCCESS` if all octets are zero, `STS$K_WARN` otherwise. A NULL
   buffer or a length of zero has nothing to show and is "all zero".
 * `__util$uint32_2_dec(value, dst, dstsz, &len)` - decimal text of an unsigned value, bounded.
@@ -1754,7 +1756,7 @@ typedef struct __cli__verb__ {
 | Constant | Accepts |
 |---|---|
 | `CLI$K_FILE` | Any text; not checked |
-| `CLI$K_NUM` | An unsigned number, decimal, `0x` or octal; the whole token must be digits (no minus sign, no trailing text) and must not overflow |
+| `CLI$K_NUM` | An unsigned number, decimal, `0x` hexadecimal or octal with a leading `0`; the whole token must be the number (no minus sign, no blank before it, no trailing text; a `+` before it is taken) and must fit 64 bits |
 | `CLI$K_DATE` | `dd-mm-yyyy`, optionally followed by a separator (`-`, a blank or `T`) and `hh:mm[:ss]`; the day is checked against the month, leap years included, and nothing may follow |
 | `CLI$K_IPV4`, `CLI$K_IPV6` | An address that `inet_pton` accepts |
 | `CLI$K_OPT` | No value: a switch |
@@ -1876,7 +1878,7 @@ $ copyt copy /blocks=12
 %CLI_RTNS-F: Missing P1 - source !
 
 $ copyt copy a.dat --blocks=12x
-%CLI_RTNS-E: Value '12x' is not a valid number
+%CLI_RTNS-E: Value '12x' is not a number: expected an unsigned decimal number, a hexadecimal one with 0x or an octal one with a leading 0
 
 $ copyt copy a.dat b c
 %CLI_RTNS-F: Too many parameters, surplus token 'c'

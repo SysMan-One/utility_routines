@@ -5,7 +5,8 @@
 **  ABSTRACT:  The parsing rules of cli_routines: exact verb against a longer one
 **	(SET/SETUP), synonyms, extra words, sub-verb help, the stored keyword and
 **	__cli$get_keyword(), unknown qualifiers, the silent probe of an absent item
-**	under CLI$M_OPSIGNAL, "/q value" without '=', date and number validation.
+**	under CLI$M_OPSIGNAL, "/q value" without '=', date and number validation, the text
+**	of a refused number.
 **
 **  MODULE:  test_cli_rules.c
 **--
@@ -347,7 +348,8 @@ int		l_st;
 	{
 	static const struct { const char *v; int ok; } l_n[] = {
 		{ "5", 1 }, { "0x1f", 1 }, { "017", 1 }, { "18446744073709551615", 1 },
-		{ "18446744073709551616", 0 }, { "-1", 0 }, { "-0", 0 }, { " 5", 0 }, { "5x", 0 }, { "09", 0 }, { "", 1 }, { "0x", 0 }, { "1 2", 0 } };
+		{ "18446744073709551616", 0 }, { "-1", 0 }, { "-0", 0 }, { " 5", 0 }, { "5x", 0 }, { "09", 0 }, { "", 1 }, { "0x", 0 }, { "1 2", 0 },
+		{ "\n5", 0 }, { "\r5", 0 }, { "\v5", 0 }, { "\f5", 0 }, { "+5", 1 }, { "+0x10", 1 }, { "+-5", 0 }, { "0X1F", 1 }, { "08", 0 } };
 
 	for (unsigned i = 0; i < sizeof(l_n) / sizeof(l_n[0]); i++)
 		{
@@ -356,6 +358,26 @@ int		l_st;
 		snprintf(l_arg, sizeof(l_arg), "/blocks=%s", l_n[i].v);
 		l_st = s_parse(0, 3, l_a, &l_ctx);
 		CHECK( !!(1 & l_st) == l_n[i].ok, "/blocks=%s must %s", l_n[i].v, l_n[i].ok ? "pass" : "fail");
+		__cli$cleanup(l_ctx);
+		}
+	}
+
+	/* --- a refused number says what is expected (TheWorks 48-121) --- */
+	{
+	static const struct { const char *v; const char *msg; } l_m[] = {
+		{ "0x", "is not a number: expected an unsigned decimal number, a hexadecimal one with 0x or an octal one with a leading 0" },
+		{ "-5", "is not a number: expected an unsigned decimal number" }, { " 5", "is not a number" }, { "12x", "is not a number" },
+		{ "08", "is not a number" }, { "18446744073709551616", "is out of range: an unsigned number of at most 64 bits is expected" } };
+
+	for (unsigned i = 0; i < sizeof(l_m) / sizeof(l_m[0]); i++)
+		{
+		char	l_arg[64], *l_a[] = { "sort", "f", l_arg };
+
+		snprintf(l_arg, sizeof(l_arg), "/blocks=%s", l_m[i].v);
+		s_capture_begin();
+		l_st = s_parse(CLI$M_OPSIGNAL, 3, l_a, &l_ctx);
+		s_capture_end(l_log, sizeof(l_log));
+		CHECK( !(1 & l_st) && strstr(l_log, l_m[i].msg) && !strstr(l_log, "valid unsigned"), "/blocks=%s: the message '%s', got '%s'", l_m[i].v, l_m[i].msg, l_log);
 		__cli$cleanup(l_ctx);
 		}
 	}

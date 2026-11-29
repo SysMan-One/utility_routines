@@ -1,6 +1,6 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-34ECO04"
-#define	__REV__		"1.34.4"
+#define	__IDENT__	"V.01-34ECO05"
+#define	__REV__		"1.34.5"
 
 
 /*
@@ -106,6 +106,9 @@
 **	28-NOV-2026	CLD	V.01-34ECO04 : 1.9.1 : __util$getmsg() hands bsearch() a key of the type s_msgcmp() reads - an EMSG_RECORD with only
 **				.sts set - instead of the address of the 4-octet <sts> read as an EMSG_RECORD (Clang UBSan: "insufficient space for
 **				an object of type EMSG_RECORD", test_putmsg_fao, test_log_misc).  The order and the severity-independent lookup are unchanged.
+**	29-NOV-2026	RRL	V.01-34ECO05 : 1.9.1 (TheWorks 48-121), utility_routines.h: $ISINRANGE/$ISINRANGE2 compare 64-bit images of the operands,
+**				each with its own sign (__util$isinrange64()), instead of cutting them to int; int operands give the same results.
+**				__util$trim() passes isspace() an unsigned char and checks the length before it reads.  tests/test_strings.c.
 */
 
 

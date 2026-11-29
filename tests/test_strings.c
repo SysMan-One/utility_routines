@@ -3,7 +3,8 @@
 **  FACILITY:  utility_routines - regression tests
 **
 **  ABSTRACT:  The small buffer and string helpers of utility_routines.h (bzero, fill, movc5,
-**	strelem, str2asc, strcat_rx, collapse, uncomment, mask2sym/val2sym, isinrange2, the
+**	strelem, str2asc, strcat_rx, collapse, trim, uncomment, mask2sym/val2sym, isinrange2,
+**	$ISINRANGE over 64-bit and unsigned operands, the
 **	timespec helpers, $ILE3INI, the CRC-32 check value).  Buffers that must not be overrun
 **	are malloc()ed to the exact size, so AddressSanitizer reports a stray octet.
 **
@@ -293,6 +294,73 @@ static const char	*l_exp [] = {
 	free(l_out);
 }
 
+/* $ISINRANGE/$ISINRANGE2 take each operand with its own type and sign (TheWorks 48-121) */
+static void s_isinrange64 (void)
+{
+static const int	l_iv[] = { INT_MIN, INT_MIN + 1, -10, -2, -1, 0, 1, 2, 5, 10, INT_MAX - 1, INT_MAX };
+int			l_bad = 0, l_n = (int) (sizeof(l_iv) / sizeof(l_iv[0])), l_i;
+unsigned		l_u32 = 0xFFFFFFFFu;
+uint64_t		l_u64 = UINT64_MAX;
+int64_t			l_s64 = 0x100000005LL;
+size_t			l_sz = 7;
+
+	/* int operands: the same results as the int routine of before */
+	for (int x = 0; x < l_n; x++)
+		for (int a = 0; a < l_n; a++)
+			for (int b = 0; b < l_n; b++)
+				{
+				l_bad += $ISINRANGE(l_iv[x], l_iv[a], l_iv[b]) != __util$isinrange(l_iv[x], l_iv[a], l_iv[b]);
+				l_bad += $ISINRANGE2(l_iv[x], l_iv[a], l_iv[b]) != __util$isinrange2(l_iv[x], l_iv[a], l_iv[b]);
+				}
+	CHECK( 0 == l_bad, "$ISINRANGE of int operands agrees with __util$isinrange() on %d triples (%d differ)", l_n * l_n * l_n * 2, l_bad);
+
+	/* 64-bit values are not cut to int */
+	CHECK( !$ISINRANGE(l_s64, 1, 10), "0x100000005 is not in [1; 10] (an int view would see 5)");
+	CHECK( $ISINRANGE(l_s64, 0x100000000LL, 0x100000010LL), "0x100000005 is in [0x100000000; 0x100000010]");
+	CHECK( !$ISINRANGE(l_u64, 0, 10) && $ISINRANGE(l_u64, 0, UINT64_MAX) && $ISINRANGE(l_u64, UINT64_MAX, 1), "UINT64_MAX: out of [0; 10], in [0; UINT64_MAX], borders in either order");
+	CHECK( $ISINRANGE(INT64_MIN, INT64_MIN, -1) && !$ISINRANGE(INT64_MAX, INT64_MIN, -1), "INT64_MIN in [INT64_MIN; -1], INT64_MAX out of it");
+	CHECK( !$ISINRANGE((uint64_t) INT64_MAX + 1, INT64_MIN, INT64_MAX), "2^63 (unsigned) is above INT64_MAX, not a negative number");
+
+	/* signed against unsigned: each operand keeps its sign */
+	CHECK( !$ISINRANGE(l_u32, -5, 5), "0xFFFFFFFF (unsigned) is not in [-5; 5] (an int view would see -1)");
+	CHECK( !$ISINRANGE(-1, 0, UINT64_MAX) && $ISINRANGE(-1, -2, UINT64_MAX), "-1 is below 0 of an unsigned border, inside [-2; UINT64_MAX]");
+	CHECK( !$ISINRANGE(-1, 0u, 10u) && $ISINRANGE(l_sz, 0, 10) && !$ISINRANGE(l_sz, -1, 6), "-1 against unsigned borders, a size_t against int borders");
+	CHECK( $ISINRANGE((unsigned char) 200, 100, 255) && $ISINRANGE((signed char) -100, -128, 0), "the narrow types");
+
+	/* each argument is evaluated once */
+	l_i = 5;
+	CHECK( $ISINRANGE(l_i++, 1, 10) && (6 == l_i), "the value is evaluated once (l_i=%d)", l_i);
+	l_i = 0;
+	CHECK( $ISINRANGE2(5, l_i++, 10) && (1 == l_i), "the borders are evaluated once (l_i=%d)", l_i);
+}
+
+/* __util$trim: isspace() of an unsigned char; the length bounds the scan */
+static void s_trim (void)
+{
+char	*l_buf, l_t[16];
+int	l_n;
+
+	/* All blanks, no NUL in the buffer: the scan stops at <srclen> (ASan reports a read past the malloc()) */
+	l_buf = malloc(4);
+	memcpy(l_buf, " \t\n ", 4);
+	CHECK( 0 == __util$trim(l_buf, 4) && !l_buf[0], "trim: 4 blanks, no NUL - the empty string, no octet read past the buffer");
+	free(l_buf);
+
+	/* Octets above 127 are not white space here (C locale) and survive on both ends */
+	/* glibc's table answers for -128..-1 too, so this cannot catch the old UB; it pins that such octets are kept */
+	strcpy(l_t, "\xa0 ab\xff \x85");
+	l_n = __util$trim(l_t, 7);
+	CHECK( (7 == l_n) && !memcmp(l_t, "\xa0 ab\xff \x85", 7), "trim: octets above 127 are kept (returned %d)", l_n);
+
+	strcpy(l_t, " \t ab c \r\n");
+	CHECK( 4 == __util$trim(l_t, (int) strlen(l_t)) && !strcmp(l_t, "ab c"), "trim: leading and trailing blanks removed: '%s'", l_t);
+
+	l_buf = malloc(3);
+	memcpy(l_buf, "abc", 3);
+	CHECK( 3 == __util$trim(l_buf, 3) && !memcmp(l_buf, "abc", 3), "trim: nothing to remove in an exact buffer - no write past it");
+	free(l_buf);
+}
+
 static void s_numbers_times (void)
 {
 struct timespec	l_a, l_b, l_r;
@@ -409,6 +477,8 @@ int main (void)
 	s_uncomment();
 	s_mask2sym();
 	s_numbers_times();
+	s_isinrange64();
+	s_trim();
 	s_misc();
 	s_hex2bin();
 
