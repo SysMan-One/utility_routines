@@ -1,6 +1,6 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-34ECO05"
-#define	__REV__		"1.34.5"
+#define	__IDENT__	"V.01-34ECO06"
+#define	__REV__		"1.34.6"
 
 
 /*
@@ -109,6 +109,11 @@
 **	29-NOV-2026	RRL	V.01-34ECO05 : 1.9.2 (TheWorks 48-121), utility_routines.h: $ISINRANGE/$ISINRANGE2 compare 64-bit images of the operands,
 **				each with its own sign (__util$isinrange64()), instead of cutting them to int; int operands give the same results.
 **				__util$trim() passes isspace() an unsigned char and checks the length before it reads.  tests/test_strings.c.
+**	29-NOV-2026	RRL	V.01-34ECO06 : 1.9.2, utility_routines.h: $MIN, $MAX and $RANGE compare 64-bit images of the operands, each with
+**				its own sign (__util$min64(), __util$max64(), __util$range64()), instead of cutting them to int; the result has
+**				the type of "a < b ? a : b" (int for int operands, the same values); a non-integer operand is refused at compile
+**				time.  The calls of the library give the same values: their operands
+**				stay in the int range.  tests/test_strings.c, tests/test_minmax_types.c.
 */
 
 

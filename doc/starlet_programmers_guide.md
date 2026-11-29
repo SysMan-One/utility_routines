@@ -1467,7 +1467,11 @@ l_items[2] = (ILE3) { 0 };
 ## 6.9 Small Things
 
 * `$ARRSZ(a)` - the number of elements of an array.
-* `$MIN(x, y)`, `$MAX(x, y)`, `$RANGE(x, lo, hi)` - on `int`s.
+* `$MIN(x, y)`, `$MAX(x, y)`, `$RANGE(x, lo, hi)` - on any integer types (since 1.9.2): the values
+  are compared each with its own sign, as `$ISINRANGE` does, each argument is evaluated once, and the
+  result has the type C gives `x < y ? x : y` (an `int` for `int`s, a `uint64_t` for two `uint64_t`);
+  a negative minimum with an unsigned result type wraps (`$MIN(-1, 5u)` is `UINT_MAX`). A
+  floating-point or a pointer operand does not compile.
 * `$ISINRANGE(x, lo, hi)` - on any integer types (since 1.9.2): each operand is compared with its
   own sign and width, so a 64-bit or an unsigned value is not cut to `int` and -1 stays below an
   unsigned 0. `$ISINRANGE2` is the same test; both include the borders, in whatever order they are

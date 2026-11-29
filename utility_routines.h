@@ -87,6 +87,13 @@
 **				__util$trim() gives isspace() an unsigned char (a byte above 127 was undefined behaviour) and
 **				checks the length before it reads an octet (an all-blank text of <srclen> octets read one past it).
 **
+**	29-NOV-2026	RRL	1.9.2 : $MIN, $MAX and $RANGE no longer cut their operands to int: they compare the 64-bit images of the
+**				operands, each with its own sign (__util$min64(), __util$max64(), __util$range64()), evaluate each
+**				argument once, and give the type of C's "a < b ? a : b": int for int operands (the same results),
+**				uint64_t for two uint64_t (__UTIL$TYPE2/__UTIL$TYPE3, through __typeof__ or decltype; a compiler with
+**				neither keeps the old int macros).  A non-integer operand (double, pointer, __int128, C++ enum class)
+**				is refused at compile time (__UTIL$INTCHK).  __util$min()/__util$max()/__util$range() of int stay.
+**
 */
 
 #if _WIN32
@@ -1164,23 +1171,21 @@ ENTRY *	_ent = (ENTRY *) ent;
 #define	$CLRQUE(que, count)	__util$clrqueue ((__QUEUE *) que, (unsigned *) count)
 
 
-/* Macros to return minimal/maximum value from two given integers		*/
+/* Minimal/maximum value of two int's; $MIN/$MAX below take any integer types	*/
 inline static int __util$min (int x, int y)
 {
 	return	(x < y) ? x : y;
 }
-#define	$MIN(x, y)	__util$min((int) (x), (int) (y))
 
 inline static int __util$max (int x, int y)
 {
 	return	(x > y) ? x : y;
 }
-#define	$MAX(x, y)	__util$max((int) (x), (int) (y))
 
 /* Return a result of checking value in the given range, 0/false - out of range, 1/true - is in range */
 inline static int __util$isinrange (int x, int __min__, int __max__ )
 {
-int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
+int	left = __util$min(__min__, __max__) , right = __util$max(__min__, __max__);
 
 	return ( (x < left) || ( x > right ) ) ? 0 : 1;
 }
@@ -1238,7 +1243,7 @@ int		l_tus;
  */
 inline static int __util$isinrange2 (int x, int __min__, int __max__ )
 {
-int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
+int	left = __util$min(__min__, __max__) , right = __util$max(__min__, __max__);
 
 	return ( (x < left) || ( x > right ) ) ? 0 : 1;
 }
@@ -1247,19 +1252,94 @@ int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
 #define	$ISINRANGE2(x, __min__, __max__)	__UTIL$ISINRANGE64(x, __min__, __max__)
 
 
-/* Return value bound to left or right border eg. x = [min; max]	*/
+/* Return value bound to left or right border eg. x = [min; max]; int's, $RANGE below takes any integer types	*/
 inline static int __util$range (int x, int	__min__, int __max__ )
 {
-int	left = $MIN(__min__, __max__) , right = $MAX(__min__, __max__);
+int	left = __util$min(__min__, __max__) , right = __util$max(__min__, __max__);
 
-	x = $MAX(x, left);
-	x = $MIN(x, right);
+	x = __util$max(x, left);
+	x = __util$min(x, right);
 
 	return	x;
 }
 
+/*
+**  $MIN, $MAX, $RANGE (1.9.2) - over any integer operands of up to 64 bits, each argument evaluated once.
+**
+**  The values are compared as $ISINRANGE compares them: the 64-bit image of each operand with its own sign
+**  (__UTIL$TOU64, __UTIL$ISUNSIGNED, __util$lt64), so -1 stays below an unsigned 0 and a uint64_t above
+**  INT64_MAX stays above every signed value.  The routines return the image of the operand chosen.
+**
+**  The result has the type C gives "a < b ? a : b" - the usual arithmetic conversions of the promoted operands,
+**  __UTIL$TYPE2(x, y) (and of all three for $RANGE, __UTIL$TYPE3): int for two int's, unsigned int for an
+**  int and an unsigned int, uint64_t for two uint64_t, size_t for an int and a size_t.  The operand chosen is
+**  converted to it, as C converts: exact, except the one case where it cannot be held - a negative minimum
+**  (or a negative x or border of $RANGE) when the result type is unsigned, which wraps modulo 2^N like any
+**  conversion of a negative value to an unsigned type ($MIN(-1, 5u) is UINT_MAX).  $MAX is always exact.
+**  The operands inside __UTIL$TYPE are not evaluated (__typeof__/decltype of an expression).  Only integer
+**  operands of up to 64 bits (an unscoped enum and bool included) compile: a double, a pointer, an __int128
+**  or a C++ "enum class" is refused (__UTIL$INTCHK); the macros of 1.9.1 cut a double to int silently.
+**
+**  A compiler with neither __typeof__ (GCC and Clang, also in C++98; MSVC 19.39+ in C) nor decltype
+**  (C++11, MSVC C++) keeps the macros of 1.9.1: both operands cut to int.
+*/
+inline static uint64_t __util$min64 (uint64_t x, int x_us, uint64_t y, int y_us)
+{
+	return	__util$lt64(y, y_us, x, x_us) ? y : x;
+}
+
+inline static uint64_t __util$max64 (uint64_t x, int x_us, uint64_t y, int y_us)
+{
+	return	__util$lt64(x, x_us, y, y_us) ? y : x;
+}
+
+/* <x> bound to [min; max], the borders given in either order: the image of x, of the lower or of the upper border */
+inline static uint64_t __util$range64 (uint64_t x, int x_us, uint64_t __min__, int min_us, uint64_t __max__, int max_us)
+{
+	if ( __util$lt64(__max__, max_us, __min__, min_us) )
+		return	__util$range64(x, x_us, __max__, max_us, __min__, min_us);
+
+	if ( __util$lt64(x, x_us, __min__, min_us) )
+		return	__min__;
+
+	if ( __util$lt64(__max__, max_us, x, x_us) )
+		return	__max__;
+
+	return	x;
+}
+
+#if	defined(__cplusplus) && ((__cplusplus >= 201103L) || (defined(_MSC_VER) && (_MSC_VER >= 1600)))
+#define	__UTIL$TYPEOF(e)	decltype(e)
+#elif	defined(__GNUC__) || defined(__clang__) || (!defined(__cplusplus) && defined(_MSC_VER) && (_MSC_VER >= 1939))
+#define	__UTIL$TYPEOF(e)	__typeof__(e)
+#elif	defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 202311L)
+#define	__UTIL$TYPEOF(e)	typeof(e)
+#endif
+
+#ifdef	__UTIL$TYPEOF
+#define	__UTIL$TYPE2(x, y)	__UTIL$TYPEOF((0) ? (x) + 0 : (y) + 0)
+#define	__UTIL$TYPE3(x, y, z)	__UTIL$TYPEOF((0) ? (x) + 0 : (0) ? (y) + 0 : (z) + 0)
+
+/*
+**  __UTIL$INTCHK(x): a compile-time refusal of an operand that is not an integer of up to 64 bits - "|" takes integers
+**  only (a double or a pointer is an error), an __int128 gives a negative array size.  Inside sizeof: not evaluated.
+*/
+#define	__UTIL$INTCHK(x)	(void) sizeof (char [(sizeof ((x) | 0) <= sizeof (uint64_t)) ? 1 : -1])
+
+#define	$MIN(x, y)	(__UTIL$INTCHK(x), __UTIL$INTCHK(y),							\
+	(__UTIL$TYPE2(x, y)) __util$min64(__UTIL$TOU64(x), __UTIL$ISUNSIGNED(x), __UTIL$TOU64(y), __UTIL$ISUNSIGNED(y)))
+#define	$MAX(x, y)	(__UTIL$INTCHK(x), __UTIL$INTCHK(y),							\
+	(__UTIL$TYPE2(x, y)) __util$max64(__UTIL$TOU64(x), __UTIL$ISUNSIGNED(x), __UTIL$TOU64(y), __UTIL$ISUNSIGNED(y)))
+
 /* Return value bound to left or right border eg. x = [min; max]	*/
+#define	$RANGE(x, __min__, __max__)	(__UTIL$INTCHK(x), __UTIL$INTCHK(__min__), __UTIL$INTCHK(__max__),		\
+	(__UTIL$TYPE3(x, __min__, __max__)) __util$range64(__UTIL$TOU64(x), __UTIL$ISUNSIGNED(x),				\
+	__UTIL$TOU64(__min__), __UTIL$ISUNSIGNED(__min__), __UTIL$TOU64(__max__), __UTIL$ISUNSIGNED(__max__)))
+#else
+#define	$MIN(x, y)	__util$min((int) (x), (int) (y))
+#define	$MAX(x, y)	__util$max((int) (x), (int) (y))
 #define	$RANGE(x, __min__, __max__)	__util$range(x, __min__, __max__)
+#endif
 
 
 

@@ -4,7 +4,7 @@
 **
 **  ABSTRACT:  The small buffer and string helpers of utility_routines.h (bzero, fill, movc5,
 **	strelem, str2asc, strcat_rx, collapse, trim, uncomment, mask2sym/val2sym, isinrange2,
-**	$ISINRANGE over 64-bit and unsigned operands, the
+**	$ISINRANGE, $MIN, $MAX and $RANGE over 64-bit and unsigned operands, the
 **	timespec helpers, $ILE3INI, the CRC-32 check value).  Buffers that must not be overrun
 **	are malloc()ed to the exact size, so AddressSanitizer reports a stray octet.
 **
@@ -334,6 +334,82 @@ size_t			l_sz = 7;
 	CHECK( $ISINRANGE2(5, l_i++, 10) && (1 == l_i), "the borders are evaluated once (l_i=%d)", l_i);
 }
 
+/* The macros of 1.9.1, verbatim: both operands cut to int - the reference for int operands */
+#define	OLD$MIN(x, y)	__util$min((int) (x), (int) (y))
+#define	OLD$MAX(x, y)	__util$max((int) (x), (int) (y))
+#define	OLD$RANGE(x, __min__, __max__)	__util$range(x, __min__, __max__)
+
+enum	t_e { T$E_ONE = 1, T$E_NINE = 9 };
+
+/* 1 if the expression is of an unsigned type: its value minus more than it holds */
+#define	T$UNSIGNED(e)	(((e) - (e) - 1) > 0)
+
+/* $MIN, $MAX, $RANGE take each operand with its own type and sign; the result has the type of "a < b ? a : b" */
+static void s_minmax64 (void)
+{
+static const int	l_iv[] = { INT_MIN, INT_MIN + 1, -10, -2, -1, 0, 1, 2, 5, 10, INT_MAX - 1, INT_MAX };
+int			l_bad = 0, l_n = (int) (sizeof(l_iv) / sizeof(l_iv[0])), l_i;
+uint64_t		l_u64 = UINT64_MAX, l_big1 = 0x8000000200000001ULL, l_big3 = 0x8000000100000003ULL;
+int64_t			l_s64 = 0x100000005LL;
+size_t			l_sz = 7;
+enum t_e		l_e = T$E_NINE;
+
+	/* int operands: the same results, and the same type, as the macros of before */
+	for (int x = 0; x < l_n; x++)
+		for (int a = 0; a < l_n; a++)
+			{
+			l_bad += $MIN(l_iv[x], l_iv[a]) != OLD$MIN(l_iv[x], l_iv[a]);
+			l_bad += $MAX(l_iv[x], l_iv[a]) != OLD$MAX(l_iv[x], l_iv[a]);
+
+			for (int b = 0; b < l_n; b++)
+				l_bad += $RANGE(l_iv[x], l_iv[a], l_iv[b]) != OLD$RANGE(l_iv[x], l_iv[a], l_iv[b]);
+			}
+	CHECK( 0 == l_bad, "$MIN/$MAX/$RANGE of int operands agree with the int macros on %d pairs x2 and %d triples (%d differ)",
+		l_n * l_n, l_n * l_n * l_n, l_bad);
+	CHECK( (sizeof($MIN(1, 2)) == sizeof(int)) && !T$UNSIGNED($MIN(1, 2)) && !T$UNSIGNED($RANGE(1, 2, 3)), "int operands give an int");
+
+	/* 64-bit values are not cut to int; two uint64_t give a uint64_t */
+	CHECK( ($MIN(l_u64, (uint64_t) 0x7FFFFFFF) == 0x7FFFFFFF) && ($MAX(l_u64, (uint64_t) 0x7FFFFFFF) == UINT64_MAX), "$MIN/$MAX of UINT64_MAX and 0x7FFFFFFF");
+	CHECK( ($MIN(0x80000000u, 1u) == 1u) && ($MAX(0x80000000u, 1u) == 0x80000000u), "$MIN/$MAX of 0x80000000u and 1u (an int view saw a negative)");
+	CHECK( ($MIN(l_big1, l_big3) == 0x8000000100000003ULL) && ($MAX(l_big1, l_big3) == 0x8000000200000001ULL),
+		"$MIN/$MAX where the low 32 bits order the other way (an int view picks the wrong one)");
+	CHECK( (sizeof($MIN(l_u64, l_u64)) == 8) && T$UNSIGNED($MAX(l_u64, l_u64)), "two uint64_t give a uint64_t");
+	CHECK( ($MIN(l_s64, 0x100000006LL) == 0x100000005LL) && ($MAX(l_s64, 10) == 0x100000005LL), "0x100000005 is not cut to 5");
+	CHECK( ($MIN(INT64_MIN, -1) == INT64_MIN) && ($MAX(INT64_MIN, -1) == -1) && !T$UNSIGNED($MIN(INT64_MIN, -1)), "int64_t: INT64_MIN and -1");
+	CHECK( ($MAX(l_sz, 3) == 7) && (sizeof($MAX(l_sz, 3)) == sizeof(size_t)), "a size_t and an int give a size_t");
+
+	/* signed against unsigned: compared by value, each with its own sign */
+	CHECK( ($MAX(-1, 5u) == 5u) && ($MAX(-1, (uint64_t) 0) == 0) && ($MAX(-1, (uint64_t) 0x100000005ULL) == 0x100000005ULL),
+		"$MAX: -1 is below every unsigned value");
+	CHECK( $MAX(1, 0x80000000u) == 0x80000000u, "$MAX(1, 0x80000000u) is 0x80000000 (the int view gave 1)");
+	CHECK( ($MIN(1, 0x80000000u) == 1u) && ($MIN(l_u64, 3) == 3), "$MIN: the smaller of a signed and an unsigned value");
+	CHECK( ($MIN((int64_t) -1, 5u) == -1) && ($MAX((int64_t) -1, 0xFFFFFFFFu) == 0xFFFFFFFFLL), "int64_t against unsigned int: the int64_t type holds both");
+	CHECK( ($MIN(-1, 5u) == UINT_MAX) && T$UNSIGNED($MIN(-1, 5u)) && (sizeof($MIN(-1, 5u)) == sizeof(unsigned)),
+		"$MIN(-1, 5u): -1 converted to the unsigned int result type, as documented");
+
+	/* $RANGE */
+	CHECK( ($RANGE(l_u64, 0, 100) == 100) && ($RANGE(l_u64 - 1, 0, l_u64) == UINT64_MAX - 1) && T$UNSIGNED($RANGE(l_u64, 0, 100)), "$RANGE of uint64_t values");
+	CHECK( ($RANGE(l_s64, 0, 0x100000010LL) == 0x100000005LL) && ($RANGE(l_s64, 0x100000010LL, 0) == 0x100000005LL), "$RANGE of an int64_t, borders in either order");
+	CHECK( ($RANGE(-5, 0u, 10u) == 0) && ($RANGE(0xFFFFFFFFu, -5, 5) == 5u), "$RANGE: -5 below unsigned 0, 0xFFFFFFFF above 5");
+	CHECK( ($RANGE(INT64_MIN, -10, 10) == -10) && ($RANGE(INT64_MAX, 10, -10) == 10), "$RANGE of int64_t extremes");
+	l_i = 3;
+	CHECK( ($RANGE(l_i, (size_t) 0, l_sz) == 3) && T$UNSIGNED($RANGE(l_i, (size_t) 0, l_sz)) && (sizeof($RANGE(l_i, (size_t) 0, l_sz)) == sizeof(size_t)),
+		"$RANGE of an int between size_t borders is a size_t");
+	CHECK( ($RANGE(-3, -5, 10u) == UINT_MAX - 2) && T$UNSIGNED($RANGE(-3, -5, 10u)), "$RANGE(-3, -5, 10u): a negative x wraps in the unsigned result type, as documented");
+
+	/* the narrow types and an enum */
+	CHECK( ($MAX((unsigned char) 200, (signed char) -100) == 200) && ($MIN((unsigned char) 200, (signed char) -100) == -100), "the narrow types promote to int");
+	CHECK( ($MIN(l_e, 5) == 5) && ($MAX(l_e, T$E_ONE) == 9) && ($RANGE(l_e, T$E_ONE, 3) == 3), "enum operands");
+
+	/* each argument is evaluated once */
+	l_i = 5;
+	CHECK( ($MIN(l_i++, 100) == 5) && (6 == l_i), "$MIN evaluates its first operand once (l_i=%d)", l_i);
+	l_i = 5;
+	CHECK( ($MAX(0, l_i++) == 5) && (6 == l_i), "$MAX evaluates its second operand once (l_i=%d)", l_i);
+	l_i = 0;
+	CHECK( ($RANGE(50, l_i++, 10) == 10) && (1 == l_i), "$RANGE evaluates its borders once (l_i=%d)", l_i);
+}
+
 /* __util$trim: isspace() of an unsigned char; the length bounds the scan */
 static void s_trim (void)
 {
@@ -478,6 +554,7 @@ int main (void)
 	s_mask2sym();
 	s_numbers_times();
 	s_isinrange64();
+	s_minmax64();
 	s_trim();
 	s_misc();
 	s_hex2bin();

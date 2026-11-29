@@ -53,13 +53,23 @@ code is right and this manual is to be corrected.
 
 ## Changes in Version 1.9.2
 
-Version 1.9.2 corrects three routines; no interface is removed:
+Version 1.9.2 corrects these routines and macros; no interface is removed:
 
 - `$ISINRANGE` and `$ISINRANGE2` compare the 64-bit values of their operands, each with its own
   sign, through the new inline routine `__util$isinrange64` (see `__util$isinrange, $ISINRANGE`). Before,
   they called the `int` routines, so `$ISINRANGE(0x100000005, 1, 10)` was true. Results for `int`
   operands are the same; for values outside the `int` range they may now differ - they are now
   right. `__util$isinrange` and `__util$isinrange2` keep their `int` signatures;
+- `$MIN`, `$MAX` and `$RANGE` no longer cut their operands to `int`: they compare the values the
+  same way, each with its own sign, and the result has the type C gives `a < b ? a : b` - a `$MIN`
+  of two `uint64_t` is a `uint64_t`, of an `int` and a `size_t` a `size_t`, of two `int`s an `int`
+  with the same value as before (see `__util$min, __util$max, $MIN, $MAX`). The inline routines
+  `__util$min`, `__util$max` and `__util$range` keep their `int` signatures. Where a caller uses
+  such a result directly, the new type matters: compared with an `int` it may bring a
+  `-Wsign-compare` warning, passed to `printf` a `-Wformat` one; passed to `$LOG` (no format check)
+  for a `%d` or `%.*s` it must be cast to `int` by hand. `$LOG_FAO` and `$PUTMSG_FAO` take any
+  integer type. A floating-point operand, cut to `int` silently before, and a pointer no longer
+  compile;
 - a refused `CLI$K_NUM` value is reported with what is expected: a decimal number, a hexadecimal one
   with `0x` or an octal one with a leading 0; any white space before the number is refused (a LF,
   CR, VT or FF before it was taken before);
@@ -3827,28 +3837,54 @@ $ATOMIC_INC(s_users);
 inline static int __util$min (int x, int y);
 inline static int __util$max (int x, int y);
 
-#define	$MIN(x, y)	__util$min((int) (x), (int) (y))
-#define	$MAX(x, y)	__util$max((int) (x), (int) (y))
+#define	$MIN(x, y)	/* __util$min64() over the 64-bit images, the type of "x < y ? x : y" */
+#define	$MAX(x, y)	/* __util$max64() over the 64-bit images, the type of "x < y ? x : y" */
 ```
 
 **Returns**
 
-`int`: the smaller or the larger.
+The routines: `int`, the smaller or the larger. The macros (since 1.9.2): the smaller or the larger
+operand, in the type C gives `x < y ? x : y` - the usual arithmetic conversions of the two promoted
+operands:
+
+| Operands | Result type |
+|---|---|
+| `int`, `int` (also `short`, `char`, `unsigned char`) | `int` |
+| `int`, `unsigned int` | `unsigned int` |
+| `int`, `size_t` / `uint64_t` | `size_t` / `uint64_t` |
+| `int64_t`, `unsigned int` | `int64_t` |
+| `uint64_t`, `uint64_t` | `uint64_t` |
 
 **Arguments**
 
-- *x*, *y* -- `int`; read only; by value.
+- *x*, *y* -- the routines: `int`; the macros: any integer types of up to 64 bits; read only; by value.
 
 **Description**
 
-The macros cast both arguments to `int` and evaluate each once. A value that does not fit an `int`
-(a `size_t` above 2^31 or a 64-bit number) is truncated; use `$MIN()` and `$MAX()` for sizes that are
-known to be small.
+The macros evaluate each argument once. They compare the values as `$ISINRANGE` does: each operand
+with its own sign, so -1 is below an unsigned 0 and a `uint64_t` above `INT64_MAX` is above every
+signed value. Then the operand chosen is converted to the result type. That is exact for `$MAX`
+always, and for `$MIN` unless the minimum is negative and the result type is unsigned: then it wraps
+as any negative value converted to an unsigned type does - `$MIN(-1, 5u)` is `UINT_MAX`. Cast an
+unsigned operand to a signed type when it may meet a negative one.
+
+For two `int` operands the result and its type are the same as before 1.9.2. Before 1.9.2 both
+operands were cut to `int`: a 64-bit value lost its upper 32 bits, and an unsigned value above
+`INT_MAX` turned negative - `$MIN(0x80000000u, 1u)` gave 0x80000000, `$MAX(1, 0x80000000u)` gave 1.
+
+Only integer operands of up to 64 bits compile, `bool` and unscoped enumerations included; a
+`double`, a pointer, an `__int128` or a C++ `enum class` is refused when the program is compiled.
+In C, an enumeration variable of GCC whose constants are all non-negative has the type
+`unsigned int`, so `$MIN(l_enum, 3)` is an `unsigned int` there. The type comes from `__typeof__`
+(GCC and Clang, in C++98 too; MSVC 19.39 and later in C) or `decltype` (C++11); a compiler with
+neither keeps the macros of 1.9.1, which cut both operands to `int`. The routines `__util$min` and
+`__util$max` take `int`.
 
 **Example**
 
 ```c
 int l_n = $MIN(l_avail, (int) sizeof(l_buf));
+uint64_t l_left = $MIN(l_total - l_done, l_chunk);	/* l_total, l_done, l_chunk: uint64_t */
 ```
 
 ---
@@ -3931,16 +3967,24 @@ must write it by hand: `(x > lo) && (x < hi)`.
 ```c
 inline static int __util$range (int x, int	__min__, int __max__ );
 
-#define	$RANGE(x, __min__, __max__)	__util$range(x, __min__, __max__)
+#define	$RANGE(x, __min__, __max__)	/* __util$range64() over the 64-bit images, the type of the three operands */
 ```
 
 **Returns**
 
-`int`: *x* if it is in the range; else the nearest border.
+*x* if it is in the range; else the nearest border. The routine: `int`. The macro (since 1.9.2): in
+the type C gives the three operands together (`x < lo ? x : hi`), as `$MIN` and `$MAX` do.
 
 **Arguments**
 
-As `__util$isinrange()`.
+As `__util$isinrange()`; the macro takes any integer types of up to 64 bits.
+
+**Description**
+
+The borders may be given in either order. The macro evaluates each argument once and compares the
+values each with its own sign, as `$MIN` and `$MAX` do; a negative *x* or border with an unsigned
+result type wraps as there (`$RANGE(-3, -5, 10u)` is `UINT_MAX - 2`). For three `int` operands the result is the same as before 1.9.2, when all
+three were cut to `int`.
 
 **Example**
 
@@ -7489,15 +7533,15 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `$LOCK_LONG` | Macro form of __util$lockspin | utility_routines | 2 |
 | `$LOG` | Macro: write a log record at the call site; returns the severity | utility_routines | 2 |
 | `$LOG_FAO` | Macro: write a log record with FAO control string | utility_routines | 2 |
-| `$MAX` | Macro form of __util$max | utility_routines | 2 |
-| `$MIN` | Macro form of __util$min | utility_routines | 2 |
+| `$MAX` | Larger of two integers of any types, over __util$max64 | utility_routines | 2 |
+| `$MIN` | Smaller of two integers of any types, over __util$min64 | utility_routines | 2 |
 | `$MOVQHEAD` | Macro form of __util$movqhead | utility_routines | 2 |
 | `$MOVQTAIL` | Macro form of __util$movqtail | utility_routines | 2 |
 | `OPTS$K_INT ... OPTS$K_PWD` | Types of an option value | utility_routines | 2 |
 | `OPTS, OPTS_NULL` | Structure of an option table entry | utility_routines | 2 |
 | `$PUTMSG` | Macro: write the message of a condition value | utility_routines | 2 |
 | `$PUTMSG_FAO` | Macro: write the message of a condition value with FAO arguments | utility_routines | 2 |
-| `$RANGE` | Macro form of __util$range | utility_routines | 2 |
+| `$RANGE` | Bound a value of any integer type to a range, over __util$range64 | utility_routines | 2 |
 | `$REMQENT` | Macro form of __util$remqent | utility_routines | 2 |
 | `$REMQHEAD` | Macro form of __util$remqhead | utility_routines | 2 |
 | `$REMQTAIL` | Macro form of __util$remqtail | utility_routines | 2 |
@@ -7583,7 +7627,9 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `__util$lookup_key` | Translate a keyword to a value using a table | utility_routines | 2 |
 | `__util$mask2sym` | Translate a bit mask to text | utility_routines | 2 |
 | `__util$max` | Larger of two integers | utility_routines | 2 |
+| `__util$max64` | The choice behind $MAX: 64-bit images of the operands with their signs | utility_routines | 2 |
 | `__util$min` | Smaller of two integers | utility_routines | 2 |
+| `__util$min64` | The choice behind $MIN: 64-bit images of the operands with their signs | utility_routines | 2 |
 | `__util$movc5` | Move characters with fill (LIB$MOVC5) | utility_routines | 2 |
 | `__util$movqhead` | Move an entry (`void *`) to the head of its queue | utility_routines | 2 |
 | `__util$movqtail` | Move an entry (`void *`) to the tail of its queue | utility_routines | 2 |
@@ -7596,6 +7642,7 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `__util$putmsgd_fao` | As __util$putmsg_fao, with module, function and line | utility_routines | 2 |
 | `__util$q_unlink` | Internal: take an entry out of its queue chain | utility_routines | 2 |
 | `__util$range` | Bound a value to a range | utility_routines | 2 |
+| `__util$range64` | The choice behind $RANGE: 64-bit images of the operands with their signs | utility_routines | 2 |
 | `__util$readconfig` | Fill an option table from a configuration file | utility_routines | 2 |
 | `__util$remqent` | Remove a given entry from a queue | utility_routines | 2 |
 | `__util$remqhead` | Remove the head entry of a queue | utility_routines | 2 |

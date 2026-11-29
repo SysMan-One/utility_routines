@@ -237,6 +237,10 @@
 #					the number is refused (LF/CR/VT/FF were taken).  __util$trim casts to
 #					unsigned char for isspace() and no longer reads a byte past an all-blank
 #					buffer.
+#		29-NOV-2026	RRL	1.9.2 (cont.): $MIN/$MAX/$RANGE over 64-bit operands, each with its
+#					own sign, in the type of "a < b ? a : b" (utility_routines
+#					V.01-34ECO06); ctest minmax_types (tests/test_minmax_types.c,
+#					cmake/check_minmax_types.cmake): a non-integer operand must not compile.
 #---
 
 
@@ -379,6 +383,13 @@ if (BUILD_TESTING)
 			-DCC=${CMAKE_C_COMPILER} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_scan_fao_types.c
 			-DINC=${CMAKE_CURRENT_SOURCE_DIR}
 			-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_compile_fail.cmake)
+
+		# 1.9.2: $MIN/$MAX/$RANGE take integers of up to 64 bits only; C++ too where a C++ compiler is found
+		find_program (STARLET_CXX NAMES c++ g++ clang++)
+		add_test (NAME minmax_types COMMAND ${CMAKE_COMMAND}
+			-DCC=${CMAKE_C_COMPILER} -DCXX=${STARLET_CXX} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_minmax_types.c
+			-DINC=${CMAKE_CURRENT_SOURCE_DIR}
+			-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_minmax_types.cmake)
 	endif()
 endif()
 
