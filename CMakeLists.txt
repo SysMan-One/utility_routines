@@ -227,13 +227,23 @@
 #					test_params endian-neutral, test_tlv clean on MIPS; a second workflow,
 #					compilers.yml: gcc 12/13/14, clang, -m32, armhf, MIPS (both byte
 #					orders), mips64el, riscv64, ppc64el under qemu, macOS, MinGW, MSVC.
+#		29-NOV-2026	RRL	VERSION -> 1.9.2 (TheWorks 48-121). $ISINRANGE/$ISINRANGE2 compare 64-bit
+#					images of the operands, each with its own sign, through the new inline
+#					__util$isinrange64() (utility_routines V.01-34ECO05): a value outside the
+#					int range is no longer truncated, so a result may change for such values;
+#					__util$isinrange()/__util$isinrange2() keep their int signatures.
+#					cli_routines X.00-17ECO02: a refused CLI$K_NUM value says what is expected
+#					(decimal, 0x hexadecimal, octal with a leading 0), any white space before
+#					the number is refused (LF/CR/VT/FF were taken).  __util$trim casts to
+#					unsigned char for isspace() and no longer reads a byte past an all-blank
+#					buffer.
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.9.1 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.9.2 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.

@@ -66,7 +66,7 @@
 **				"Too many parameters", /HELP of a sub-verb, CLI$K_KWD stored as the full keyword and new __cli$get_keyword(), unknown /NAME or --name
 **				always an error, quiet STS$K_ERROR "absent" in __cli$get_value(), stricter CLI$K_DATE/CLI$K_NUM, __cli$show_verbs() lists a sub-verb table once.
 **
-**	29-NOV-2026	RRL	X.00-17ECO02 : StarLet 1.9.1 (TheWorks 48-121): a refused CLI$K_NUM value is reported with what is expected (an unsigned
+**	29-NOV-2026	RRL	X.00-17ECO02 : StarLet 1.9.2 (TheWorks 48-121): a refused CLI$K_NUM value is reported with what is expected (an unsigned
 **				decimal, 0x hexadecimal or 0 octal number; one of more than 64 bits as out of range), through $LOG_FAO; any leading blank
 **				(isspace(): LF, CR, VT, FF too, not only SP and HT) is refused - strtoull() skipped it, so "\n5" was taken for 5.
 **

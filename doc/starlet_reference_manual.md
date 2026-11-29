@@ -3,10 +3,10 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.9.1
+    Software Version:   STARLET Version 1.9.2
     Operating System:   Linux, Windows, Android
-    Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.0.
-    Date:               28-NOV-2026
+    Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
+    Date:               29-NOV-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -50,6 +50,21 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.9.2
+
+Version 1.9.2 corrects three routines; no interface is removed:
+
+- `$ISINRANGE` and `$ISINRANGE2` compare the 64-bit values of their operands, each with its own
+  sign, through the new inline routine `__util$isinrange64` (see `__util$isinrange, $ISINRANGE`). Before,
+  they called the `int` routines, so `$ISINRANGE(0x100000005, 1, 10)` was true. Results for `int`
+  operands are the same; for values outside the `int` range they may now differ - they are now
+  right. `__util$isinrange` and `__util$isinrange2` keep their `int` signatures;
+- a refused `CLI$K_NUM` value is reported with what is expected: a decimal number, a hexadecimal one
+  with `0x` or an octal one with a leading 0; any white space before the number is refused (a LF,
+  CR, VT or FF before it was taken before);
+- `__util$trim` passes an `unsigned char` to `isspace()` (octets above 127 are kept) and no longer
+  reads one octet past a buffer that is all blanks.
 
 ## Changes in Version 1.9.1
 
@@ -3867,7 +3882,7 @@ zero-extended) and a flag "of an unsigned type". So a 64-bit or an unsigned valu
 `$ISINRANGE(0xFFFFFFFFu, -5, 5)` is 0, `$ISINRANGE(-1, 0, UINT64_MAX)` is 0. For `int` operands the
 results are those of the `int` routine. Each argument is evaluated once.
 
-Before 1.9.1 (V.01-34ECO05 of `utility_routines`) the macro called `__util$isinrange()`, which takes
+Before 1.9.2 (V.01-34ECO05 of `utility_routines`) the macro called `__util$isinrange()`, which takes
 `int`: a wider value lost its upper bits (0x100000005 was taken for 5) and an unsigned one above
 `INT_MAX` became negative. `__util$isinrange()` itself is still there, with `int` arguments, for the
 programs that call it by name.
@@ -3901,7 +3916,7 @@ As `$ISINRANGE`: the macro takes any integer types; `__util$isinrange2()` takes 
 
 **Description**
 
-`$ISINRANGE2` is the same test as `$ISINRANGE`, with any integer operands (since 1.9.1). The
+`$ISINRANGE2` is the same test as `$ISINRANGE`, with any integer operands (since 1.9.2). The
 borders are in the range, as in `__util$isinrange()`, and may be given in either order. In
 1.6.11 this routine excluded the borders, against the comment of the header, which said that they
 were included; the code now does what the comment said. A program that relied on the strict test

@@ -81,7 +81,7 @@
 **				above 0x80000000 is now zero-extended to 64 bits, no longer sign-extended; C++ and
 **				non-GNU C keep the plain cast.
 **
-**	29-NOV-2026	RRL	1.9.1 (TheWorks 48-121): $ISINRANGE/$ISINRANGE2 compare in 64 bits with the sign of each operand
+**	29-NOV-2026	RRL	1.9.2 (TheWorks 48-121): $ISINRANGE/$ISINRANGE2 compare in 64 bits with the sign of each operand
 **				(__util$isinrange64()): a 64-bit or an unsigned value is no longer cut to int, the results for int
 **				operands are the same; __util$isinrange()/__util$isinrange2() of int stay for direct callers.
 **				__util$trim() gives isspace() an unsigned char (a byte above 127 was undefined behaviour) and

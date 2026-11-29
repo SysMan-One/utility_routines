@@ -1468,7 +1468,7 @@ l_items[2] = (ILE3) { 0 };
 
 * `$ARRSZ(a)` - the number of elements of an array.
 * `$MIN(x, y)`, `$MAX(x, y)`, `$RANGE(x, lo, hi)` - on `int`s.
-* `$ISINRANGE(x, lo, hi)` - on any integer types (since 1.9.1): each operand is compared with its
+* `$ISINRANGE(x, lo, hi)` - on any integer types (since 1.9.2): each operand is compared with its
   own sign and width, so a 64-bit or an unsigned value is not cut to `int` and -1 stays below an
   unsigned 0. `$ISINRANGE2` is the same test; both include the borders, in whatever order they are
   given (`__util$isinrange2` left the borders out until 1.7.0, against its own comment).
