@@ -94,6 +94,14 @@
 **				neither keeps the old int macros).  A non-integer operand (double, pointer, __int128, C++ enum class)
 **				is refused at compile time (__UTIL$INTCHK).  __util$min()/__util$max()/__util$range() of int stay.
 **
+**	30-NOV-2026	RRL	1.9.2 (TheWorks todo of 30-NOV-2026): the memory ordering of the spin lock and the queues, ThreadSanitizer
+**				clean.  __util$lockspin() waited for a free lock with a plain read of the lock word (a data race; GCC -O2
+**				read it once and spun on exchanges) - now an atomic load; the lock is taken by __atomic_exchange_n()
+**				ACQUIRE and released by __atomic_store_n() RELEASE (the same ordering as the __sync builtins before).
+**				ENTRY.queue, read by the routines of one queue while those of another change it, and __QUEUE.count are
+**				loaded and stored as relaxed atomics (__UTIL$RLX_LOAD/__UTIL$RLX_STORE); $QUECOUNT reads the count
+**				without the lock.  No API or layout change.  tests/test_queue_mt.c.
+**
 */
 
 #if _WIN32
@@ -398,6 +406,33 @@ typedef	struct	__queue	{
 
 #pragma	pack	(pop)
 
+/*
+ * The words of a queue which are read by a thread that does not hold the spin lock of that queue:
+ *	ENTRY.queue	- the queue routines read it to tell "on this queue" from "on another one or on none",
+ *			  holding the lock of their own queue only, while the routines of another queue may
+ *			  change it under the lock of that one; __util$insqtail/insqhead() read it before they
+ *			  take any lock (exact only for an entry that the inserting thread holds, off the queues);
+ *	__QUEUE.count	- $QUECOUNT reads it with no lock at all.
+ * They are loaded and stored as atomics with no ordering of their own (relaxed): a plain access of a word
+ * that another thread may store at the same time is a data race (C11 5.1.2.4), ThreadSanitizer reports it,
+ * and the compiler may split or repeat such an access.  The ordering of the rest of the queue - the head,
+ * the tail, the links of the entries - comes from the spin lock (acquire when it is taken, release when it
+ * is given back).  A compiler with no GNU atomics (MSVC) keeps the plain accesses.
+ */
+#if defined(__GNUC__)
+#define	__UTIL$RLX_LOAD(lval)		__atomic_load_n(&(lval), __ATOMIC_RELAXED)
+#define	__UTIL$RLX_STORE(lval, val)	__atomic_store_n(&(lval), (val), __ATOMIC_RELAXED)
+#else
+#define	__UTIL$RLX_LOAD(lval)		(lval)
+#define	__UTIL$RLX_STORE(lval, val)	((lval) = (val))
+#endif
+
+/*	The number of entries in the queue, read without its lock: a snapshot, which may be stale by the time it
+ *	is used - a hint (e.g. "is there anything to wait for"), not a promise that $REMQHEAD will get an entry.
+ *	A plain read of <que>->count by a thread that does not hold the lock is a data race; this is not.
+ */
+#define	$QUECOUNT(que)	((unsigned) __UTIL$RLX_LOAD(((__QUEUE *) (que))->count))
+
 
 /* Logging facility	*/
 #ifndef	__FAC__
@@ -594,8 +629,15 @@ int	status = 0;
 
 	return	status ? STS$K_SUCCESS : STS$K_ERROR;
 #else
-	for ( ; i && __sync_lock_test_and_set(((int *) lock), 1); i--)
-		for (; i && (* ((int *)lock)); i--);
+	/*
+	 * Test and test-and-set.  The exchange that takes the lock is an acquire: what the thread that held it
+	 * before wrote ahead of its release (__util$unlockspin) is seen here.  The wait for a free lock reads
+	 * the word with an atomic load (relaxed: the exchange after it orders); before 1.9.2 it was a plain
+	 * read - a data race on the lock word, and the compiler was free to read it once only and spin on
+	 * the copy (GCC 14 -O2 did: the wait was not a wait, each round was an exchange).
+	 */
+	for ( ; i && __atomic_exchange_n((int *) lock, 1, __ATOMIC_ACQUIRE); i--)
+		for (; i && __atomic_load_n((int *) lock, __ATOMIC_RELAXED); i--);
 
 	return	i ? STS$K_SUCCESS : STS$K_ERROR;
 #endif
@@ -619,7 +661,7 @@ inline	static	int __util$unlockspin (void * lock)
 #if _WIN32
 	ReleaseSRWLockExclusive( (SRWLOCK *) lock);
 #else
-	__sync_lock_release((int *)  lock);
+	__atomic_store_n((int *) lock, 0, __ATOMIC_RELEASE);	/* A release: the writes made under the lock go first	*/
 #endif
 
 	return	STS$K_SUCCESS;
@@ -700,10 +742,10 @@ ENTRY *	_ent, * _next;
 		{
 		_next = _ent->right;
 		_ent->left = _ent->right = NULL;
-		_ent->queue = NULL;
+		__UTIL$RLX_STORE(_ent->queue, NULL);
 		}
 
-	_que->count = 0;
+	__UTIL$RLX_STORE(_que->count, 0);
 	_que->head = _que->tail = NULL;
 
 	/*
@@ -733,6 +775,7 @@ inline static int __util$insqtail (void * que, void * ent, unsigned * count)
 {
 __QUEUE * _que = (__QUEUE *) que;
 ENTRY *	_entold, *_entnew = (ENTRY *) ent;
+void *	_entque;
 
 	/*
 	 * Sanity check
@@ -741,9 +784,9 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 		return	UTIL$S_INVARG;
 
 	/* Check that ENTRY has not been in the a __QUEUE already */
-	if ( _entnew->queue == que )
+	if ( (_entque = __UTIL$RLX_LOAD(_entnew->queue)) == que )
 		return	STS$K_SUCCESS;	/* Already: in the __QUEUE*/
-	else if ( _entnew->queue )	/*    in other __QUEUE	*/
+	else if ( _entque )		/*    in other __QUEUE	*/
 		return	UTIL$S_INQUE;
 
 
@@ -761,10 +804,10 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 
 	_entnew->left	= _entold;
 	_entnew->right	= NULL;
-	_entnew->queue	= que;
+	__UTIL$RLX_STORE(_entnew->queue, que);
 	_que->tail	= _entnew;
 
-	_que->count++;
+	__UTIL$RLX_STORE(_que->count, _que->count + 1);
 
 	/*
 	 * Release the spinlock
@@ -790,6 +833,7 @@ inline static int __util$insqhead (void * que, void * ent, unsigned * count)
 {
 __QUEUE * _que = (__QUEUE *) que;
 ENTRY *	_entold, *_entnew = (ENTRY *) ent;
+void *	_entque;
 
 	/*
 	 * Sanity check
@@ -798,9 +842,9 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 		return	UTIL$S_INVARG;
 
 	/* Check that ENTRY has not been in the a __QUEUE already */
-	if ( _entnew->queue == que )
+	if ( (_entque = __UTIL$RLX_LOAD(_entnew->queue)) == que )
 		return	STS$K_SUCCESS;	/* Already: in the __QUEUE*/
-	else if ( _entnew->queue )	/*    in other __QUEUE	*/
+	else if ( _entque )		/*    in other __QUEUE	*/
 		return	UTIL$S_INQUE;
 
 	/*
@@ -817,10 +861,10 @@ ENTRY *	_entold, *_entnew = (ENTRY *) ent;
 
 	_entnew->right	= _entold;
 	_entnew->left	= NULL;
-	_entnew->queue	= que;
+	__UTIL$RLX_STORE(_entnew->queue, que);
 	_que->head = _entnew;
 
-	_que->count++;
+	__UTIL$RLX_STORE(_que->count, _que->count + 1);
 
 	/*
 	 * Release the spinlock
@@ -866,7 +910,7 @@ ENTRY *	_ent = (ENTRY *) ent;
 	*count = _que->count;
 
 	/* Check that ENTRY is belong to the __QUEUE	*/
-	if ( (_ent->queue != que) || !_que->count )
+	if ( (__UTIL$RLX_LOAD(_ent->queue) != que) || !_que->count )
 		{
 		__util$unlockspin(&_que->lock);
 		return	STS$K_ERROR;
@@ -878,12 +922,13 @@ ENTRY *	_ent = (ENTRY *) ent;
 	**  that has to be re-pointed.
 	*/
 	__util$q_unlink(_que, _ent);
-	_ent->queue = NULL;
+	__UTIL$RLX_STORE(_ent->queue, NULL);
 
 	/*
 	 * Reset head & tail if queue is empty
 	 */
-	if ( !(--_que->count) )
+	__UTIL$RLX_STORE(_que->count, _que->count - 1);
+	if ( !_que->count )
 		_que->head = _que->tail = NULL;
 
 	/*
@@ -932,12 +977,13 @@ ENTRY *	_ent;
 	if ( (_ent = _que->tail) )
 		{
 		__util$q_unlink(_que, _ent);
-		_ent->queue = NULL;
+		__UTIL$RLX_STORE(_ent->queue, NULL);
 
 		/*
 		 * Reset head & tail if queue is empty
 		 */
-		if ( !(--_que->count) )
+		__UTIL$RLX_STORE(_que->count, _que->count - 1);
+		if ( !_que->count )
 			_que->head = _que->tail = NULL;
 		}
 
@@ -986,12 +1032,13 @@ ENTRY *	_ent;
 	if ( (_ent = _que->head) )
 		{
 		__util$q_unlink(_que, _ent);
-		_ent->queue = NULL;
+		__UTIL$RLX_STORE(_ent->queue, NULL);
 
 		/*
 		 * Reset head & tail if queue is empty
 		 */
-		if ( !(--_que->count) )
+		__UTIL$RLX_STORE(_que->count, _que->count - 1);
+		if ( !_que->count )
 			_que->head = _que->tail = NULL;
 		}
 
@@ -1039,7 +1086,7 @@ ENTRY *	_ent = (ENTRY *) ent;
 	/*
 	 * Is the entry with a given address live in the queue?
 	 */
-	if ( (_ent->queue != que) || !_que->head )
+	if ( (__UTIL$RLX_LOAD(_ent->queue) != que) || !_que->head )
 		{
 		__util$unlockspin(&_que->lock);
 		return	STS$K_ERROR;
@@ -1100,7 +1147,7 @@ ENTRY *	_ent = (ENTRY *) ent;
 	/*
 	 * Is the entry with a given address live in the queue?
 	 */
-	if ( (_ent->queue != que) || !_que->tail )
+	if ( (__UTIL$RLX_LOAD(_ent->queue) != que) || !_que->tail )
 		{
 		__util$unlockspin(&_que->lock);
 		return	STS$K_ERROR;

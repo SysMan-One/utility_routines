@@ -251,6 +251,11 @@
 #					refuses a line with a NUL octet (TheWorks todo of 29-NOV-2026).  ctest
 #					readconfig (tests/test_readconfig.c); on Linux with -Wl,--wrap=fopen for
 #					an I/O fault after each N octets of the file.
+#		30-NOV-2026	RRL	1.9.2 (cont.): utility_routines V.01-34ECO08 - the memory ordering of the
+#					spin lock and the queues (TheWorks todo of 30-NOV-2026): the wait reads the
+#					lock word with an atomic load, ENTRY.queue and __QUEUE.count are relaxed
+#					atomics, $QUECOUNT.  ctest queue_mt (tests/test_queue_mt.c, POSIX threads)
+#					and, where -fsanitize=thread builds and runs, queue_mt_tsan.
 #---
 
 
@@ -368,6 +373,10 @@ if (BUILD_TESTING)
 	if (NOT WIN32)
 		list (APPEND STARLET_TESTS log_prefix)
 	endif()
+	# 1.9.2: the spin lock and the queues under several threads (POSIX threads, GNU atomics)
+	if (NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+		list (APPEND STARLET_TESTS queue_mt)
+	endif()
 
 	if (NOT WIN32)
 		find_package (Threads REQUIRED)
@@ -387,6 +396,27 @@ if (BUILD_TESTING)
 	if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 		target_compile_definitions (test_readconfig PRIVATE __TEST_FOPEN_WRAP__)
 		target_link_libraries (test_readconfig "-Wl,--wrap=fopen")
+	endif()
+
+	# 1.9.2: queue_mt once more under ThreadSanitizer, which must report nothing (any report fails the test).  Only where a
+	# program built with -fsanitize=thread runs here, and not in a build that is sanitized already (one runtime only)
+	string (TOUPPER "${CMAKE_BUILD_TYPE}" l_btype)
+	if (NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
+		AND NOT " ${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${l_btype}} ${CMAKE_EXE_LINKER_FLAGS} " MATCHES "-fsanitize")
+		include (CheckCSourceRuns)
+		set (CMAKE_REQUIRED_FLAGS "-fsanitize=thread")
+		set (CMAKE_REQUIRED_LIBRARIES "-fsanitize=thread")
+		check_c_source_runs ("int main (void) { return 0; }" STARLET_HAVE_TSAN)
+		unset (CMAKE_REQUIRED_FLAGS)
+		unset (CMAKE_REQUIRED_LIBRARIES)
+
+		if (STARLET_HAVE_TSAN)
+			add_executable (test_queue_mt_tsan tests/test_queue_mt.c)
+			target_compile_options (test_queue_mt_tsan PRIVATE -fsanitize=thread -g)
+			target_link_libraries (test_queue_mt_tsan starlet Threads::Threads -fsanitize=thread)
+			add_test (NAME queue_mt_tsan COMMAND test_queue_mt_tsan)
+			set_tests_properties (queue_mt_tsan PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1:exitcode=66")
+		endif()
 	endif()
 
 	# The tables too, not only the engine this processor gets

@@ -72,7 +72,7 @@ int main (void)
 __QUEUE	l_q = QUEUE_INITIALIZER, l_q2 = QUEUE_INITIALIZER;
 void	*l_ent;
 unsigned l_cnt;
-int	l_sts, l_ids [NITEM];
+int	l_sts, l_ids [NITEM] = {0};		/* GCC 14 -O3 -Wmaybe-uninitialized: s_check() of an empty queue reads none of it */
 
 	printf("== queue regression ==\n");
 

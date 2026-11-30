@@ -1,6 +1,6 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-34ECO07"
-#define	__REV__		"1.34.7"
+#define	__IDENT__	"V.01-34ECO08"
+#define	__REV__		"1.34.8"
 
 
 /*
@@ -119,6 +119,10 @@
 **				read.  The lines are read by s_util$cfgline(): a read error is logged with the file name, the line
 **				and errno and the routine returns STS$K_ERROR; a line which holds a NUL octet is refused with a
 **				message (it was cut at the NUL, or, longer than the buffer, split into lines).  tests/test_readconfig.c.
+**	30-NOV-2026	RRL	V.01-34ECO08 : 1.9.2 (TheWorks todo of 30-NOV-2026), utility_routines.h: the spin lock waits on an atomic
+**				load of the lock word (it was a plain read, a data race), takes the lock with an acquire exchange and
+**				releases it with a release store; ENTRY.queue and __QUEUE.count are relaxed atomics; $QUECOUNT.
+**				This module's code is unchanged.  tests/test_queue_mt.c.
 */
 
 

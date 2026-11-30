@@ -2065,6 +2065,7 @@ All return a condition value, and all take the lock around the change.
 | `$REMQENT(que, ent, &count)` | Takes out a given entry from wherever it is; `count` gets the number before |
 | `$CLRQUE(que, &count)` | Empties the queue, detaching every entry; `count` gets the number there were |
 | `$MOVQHEAD(que, ent)`, `$MOVQTAIL(que, ent)` | Move an entry of the queue to the head or the tail; `ent` is the entry itself |
+| `$QUECOUNT(que)` | The number of entries, read without the lock (since 1.9.2); a snapshot, not a promise |
 
 ```c
 __QUEUE	l_que = QUEUE_INITIALIZER;
@@ -2101,7 +2102,14 @@ a random sequence of every operation against a plain array):
   (they were declared with `void **ent`, which did not agree with what the macros pass).
 * **The lock** is a spin lock. `$LOCK_LONG` (`__util$lockspin`) tries about four billion times and gives
   up with `STS$K_ERROR`, so it does not hang forever; `$UNLOCK_LONG` releases it. It is not recursive.
-  Use it for short critical sections.
+  Use it for short critical sections. Taking it is an acquire and releasing it a release, so what one
+  holder wrote under it is seen by the next; since 1.9.2 the wait is an atomic load, and the lock and
+  the queues are clean under ThreadSanitizer (`-fsanitize=thread`) as long as an entry off the queues
+  is inserted only by the thread that holds it: the check "already on this queue / on another one" of
+  `$INSQTAIL` and `$INSQHEAD` is made before the lock is taken.
+* **The count without the lock.** A thread that does not hold the lock of a queue reads its count
+  with `$QUECOUNT(que)` (since 1.9.2), not with `que->count`: the plain read is a data race with the
+  routines that change it. The value may be stale by the time it is used.
 
 ## 9.4 Atomics
 
@@ -2528,6 +2536,8 @@ rule on messages and may print as they like.
 | `cli_rules` | `SET`/`SETUP`, synonyms, surplus words, help of a sub-verb, the stored keyword and `__cli$get_keyword` (also an empty value), unknown qualifiers, the silent probe, `/q value`, date and number checks |
 | `cli_features_nomem` ... `cli_rules_nomem` | Since 1.9.2, Linux: each of the five CLI tests built again with `tests/cli_nomem.c` and `tests/nomem.c`; every `__cli$parse` of the test is done once more for each allocation it makes, with that allocation failing (alone, and with all later ones): the parse must fail and leave no context, or give the same context as without the failure; under ASan no leak |
 | `queue` | The empty-queue rule, the status codes, `remqent` of a stranger, the moves of the first, last and a middle entry, and a random walk of every routine against a plain array |
+| `queue_mt` | Since 1.9.2, POSIX threads: four threads take a counter and a pair of words under `$LOCK_LONG` (the counter exact, the pair never unequal), then move 64 entries between two queues with `$INSQHEAD`, `$INSQTAIL`, `$REMQHEAD`, `$REMQTAIL`, `$REMQENT`, `$MOVQHEAD` and `$MOVQTAIL` while one more thread reads `$QUECOUNT`; at the end each entry is on one queue once, the chains and the counts agree, and the visits written into the entries match the removals |
+| `queue_mt_tsan` | Since 1.9.2, where a program built with `-fsanitize=thread` runs (and the build is not sanitized already): `queue_mt` under ThreadSanitizer, any report fails it |
 | `strings` | `hex2bin`, `bzero`, `fill`, `movc5`, `strelem`, `str2asc`, `strcat_rx`, `collapse`, `uncomment`, `mask2sym`/`val2sym`, `isinrange2`, the `timespec` helpers, `$ILE3INI` and the CRC-32 check value; exact-size buffers |
 | `params` | `OPTS` sizes and signedness, quotes, abbreviations, the status after errors, an untouched `argv`, 255-octet texts, the configuration file, `showparams` |
 | `readconfig` | Since 1.9.2: `__util$readconfig` with an I/O fault after each N octets of the file (Linux: the `fopen()` of the library linked to a test stream with `-Wl,--wrap=fopen`) - an error, logged with `errno`, no line cut by it taken; a directory as the file; a last line without a line feed; lines of 254 and 255 octets; a NUL octet in a value and in a comment |
@@ -2599,6 +2609,7 @@ Include order: `utility_routines.h` (or `starlet.h`, which brings it in), then `
 | `QUEUE_INITIALIZER` | Initializer of a `__QUEUE` |
 | `$INSQTAIL $INSQHEAD $REMQHEAD $REMQTAIL $REMQENT $CLRQUE` | The operations; each returns a condition value. An empty queue gives SUCCESS, `ent` NULL, `count` 0 |
 | `$MOVQHEAD(que, ent)`, `$MOVQTAIL(que, ent)` | Move an entry of the queue to an end |
+| `$QUECOUNT(que)` | The count of entries, read without the lock |
 | `$LOCK_LONG(p)`, `$UNLOCK_LONG(p)` | Spin lock on an `int` |
 | `$ATOMIC_INC(v)`, `$ATOMIC_DEC(v)`, `$CMP_STORE_LONG(p, old, new)` | Atomics |
 

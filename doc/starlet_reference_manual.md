@@ -88,7 +88,15 @@ Version 1.9.2 corrects these routines and macros; no interface is removed:
   `STS$K_SUCCESS`. The error is logged with the file name, the line and `errno`, and no line cut
   by it is taken. A line with a NUL octet before its comment is now refused with a message
   (an error, like a line that is too long); before, the line ended at the NUL without a word,
-  and a long line with an early NUL was split into lines.
+  and a long line with an early NUL was split into lines;
+- the spin lock (`__util$lockspin`, `$LOCK_LONG`) waits for a free lock with an atomic load of the
+  lock word. Before, it read the word with a plain load: a data race, which ThreadSanitizer
+  reported where a queue lock was contended, and the compiler was free to read the word
+  once and spin on atomic exchanges instead (GCC 14 at `-O2` did). Taking the lock is an acquire
+  and releasing it a release, as before. The `queue` word of an `ENTRY` (the routines of one queue
+  read it while those of another may change it) and the `count` of a `__QUEUE` are now read and
+  written as atomics, and the new macro `$QUECOUNT` reads the count without the lock (see the
+  queue macros). No interface and no structure layout is changed.
 
 ## Changes in Version 1.9.1
 
@@ -3353,7 +3361,9 @@ inline	static int __util$lockspin (void volatile * lock);
 
 **Description**
 
-Spins until the lock is free, then takes it (it sets the `int` to 1 with an atomic exchange). The
+Spins until the lock is free, then takes it (it sets the `int` to 1 with an atomic exchange). Taking
+the lock is an acquire and `__util$unlockspin()` is a release: what one holder wrote under the lock
+is seen by the next. The wait reads the lock word with an atomic load (since 1.9.2). The
 routine gives up after about 4 billion tries. The lock is not recursive: a thread that takes it
 twice waits for itself until it gives up.
 
@@ -3732,7 +3742,7 @@ empty** (in 1.6.11 it was left unset then, and the links of the elements were no
 
 ---
 
-## $INSQHEAD, $INSQTAIL, $REMQHEAD, $REMQTAIL, $REMQENT, $MOVQHEAD, $MOVQTAIL, $CLRQUE -- Queue Macros
+## $INSQHEAD, $INSQTAIL, $REMQHEAD, $REMQTAIL, $REMQENT, $MOVQHEAD, $MOVQTAIL, $CLRQUE, $QUECOUNT -- Queue Macros
 
 **Format**
 
@@ -3745,11 +3755,12 @@ empty** (in 1.6.11 it was left unset then, and the links of the elements were no
 #define	$MOVQTAIL(que, ent)		__util$movqtail ((__QUEUE *) que, (void *) ent)
 #define	$REMQENT(que, ent, count)	__util$remqent ((__QUEUE *) que, (void **)ent, (unsigned *) count)
 #define	$CLRQUE(que, count)		__util$clrqueue ((__QUEUE *) que, (unsigned *) count)
+#define	$QUECOUNT(que)			/* the count of entries, read without the lock (since 1.9.2) */
 ```
 
 **Returns**
 
-`int`: what the routine returns.
+`int`: what the routine returns. `$QUECOUNT()`: `unsigned`, the number of entries.
 
 **Arguments**
 
@@ -3765,6 +3776,13 @@ The macros cast their arguments, so any pointer to a structure that begins with 
 accepted. They do not evaluate an argument more than once. The conditions and rules are those of the
 routines. `$MOVQHEAD()` and `$MOVQTAIL()` pass the element as `void *`, which is exactly what the
 prototypes of 1.7.0 take.
+
+`$QUECOUNT()` (since 1.9.2) reads the `count` of the queue with an atomic load and does not take the
+lock. It is a snapshot: another thread may change the queue before the value is used, so it is a
+hint (is there anything to wait for), not a promise that `$REMQHEAD()` gets an element. A thread
+that does not hold the lock must read the count this way: a plain read of `que->count` is a data
+race with the routines that change it. With GCC and Clang it is an atomic load; with a compiler
+without the GNU atomics (MSVC) it is a plain read.
 
 **Example**
 
