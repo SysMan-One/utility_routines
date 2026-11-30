@@ -2526,6 +2526,7 @@ rule on messages and may print as they like.
 | `fao_edge` | A control string cut short in every directive, in exact-size heap blocks under ASan; a year above 9999; a field over 512 octets; a short parameter list; the `FAO$K_*` codes; zero and delta times; `starlet.h` as the first include |
 | `tlv_hostile` | Overrun attempts of `__tlv$put` for every type, truncated and lying records and wrong wire lengths for `get` and `lookup`, a short UUID, a 300-octet dump, a signature over eight octets, the header length against the records |
 | `cli_rules` | `SET`/`SETUP`, synonyms, surplus words, help of a sub-verb, the stored keyword and `__cli$get_keyword` (also an empty value), unknown qualifiers, the silent probe, `/q value`, date and number checks |
+| `cli_features_nomem` ... `cli_rules_nomem` | Since 1.9.2, Linux: each of the five CLI tests built again with `tests/cli_nomem.c` and `tests/nomem.c`; every `__cli$parse` of the test is done once more for each allocation it makes, with that allocation failing (alone, and with all later ones): the parse must fail and leave no context, or give the same context as without the failure; under ASan no leak |
 | `queue` | The empty-queue rule, the status codes, `remqent` of a stranger, the moves of the first, last and a middle entry, and a random walk of every routine against a plain array |
 | `strings` | `hex2bin`, `bzero`, `fill`, `movc5`, `strelem`, `str2asc`, `strcat_rx`, `collapse`, `uncomment`, `mask2sym`/`val2sym`, `isinrange2`, the `timespec` helpers, `$ILE3INI` and the CRC-32 check value; exact-size buffers |
 | `params` | `OPTS` sizes and signedness, quotes, abbreviations, the status after errors, an untouched `argv`, 255-octet texts, the configuration file, `showparams` |
@@ -2540,7 +2541,7 @@ missing when the first edition of this manual was written: the queues, `__util$b
 neighbours, the options parser, and the corners of FAO, the command line and the TLV routines. Not
 tested at all: the `__util$out` raw writer on its own (it is exercised through the help text and
 the log tests). `tests/run.sh` lists every program now; it is the same set as CTest, less the second
-run of `crc32` and the compile check.
+run of `crc32`, the compile checks and the `_nomem` runs.
 
 ---
 

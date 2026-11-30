@@ -74,7 +74,14 @@ Version 1.9.2 corrects these routines and macros; no interface is removed:
   with `0x` or an octal one with a leading 0; any white space before the number is refused (a LF,
   CR, VT or FF before it was taken before);
 - `__util$trim` passes an `unsigned char` to `isspace()` (octets above 127 are kept) and no longer
-  reads one octet past a buffer that is all blanks.
+  reads one octet past a buffer that is all blanks;
+- `__cli$parse` fails with `STS$K_FATAL` when there is no memory for the item of the verb (or of
+  a sub-verb). Before, it logged "Insufficient memory" (with `CLI$M_OPSIGNAL`) and still returned
+  `STS$K_SUCCESS`, with no verb in the context - or only the parent verb of a sub-verb, so
+  `__cli$dispatch` could run the wrong action routine or none. A program now gets an error, as it
+  already did when the memory ran out for a parameter or a qualifier; "Insufficient memory" for one
+  of these returns `STS$K_FATAL` too (it was `STS$K_ERROR`; the low bit is clear in both), and
+  with `CLI$M_OPSIGNAL` it is logged as `%CLI_RTNS-F-` (was `%CLI_RTNS-E-`).
 
 ## Changes in Version 1.9.1
 
@@ -7419,7 +7426,7 @@ and `STS$K_FATAL`.
 
 | Module | `STS$K_SUCCESS` | `STS$K_WARN` | `STS$K_ERROR` | `STS$K_FATAL` |
 |---|---|---|---|---|
-| `__cli$parse` | valid | help printed | a value failed its type check, or an unknown keyword | syntax, lookup, ambiguity, surplus word or missing item |
+| `__cli$parse` | valid | help printed | a value failed its type check, or an unknown keyword | syntax, lookup, ambiguity, surplus word, missing item or no memory |
 | `__cli$get_value` | value returned | empty value | absent or used up (never logged) | NULL argument |
 | `__cli$get_keyword` | entry found | empty value | not a keyword, absent, no list | NULL argument |
 | `__cli$present` | present | absent | not used | NULL argument |

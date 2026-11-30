@@ -1,6 +1,6 @@
 #define	__MODULE__	"CLI_ROUTINES"
-#define	__IDENT__	"X.00-17ECO02"
-#define	__REV__		"0.17.2"
+#define	__IDENT__	"X.00-17ECO03"
+#define	__REV__		"0.17.3"
 
 /*
 **++
@@ -69,6 +69,12 @@
 **	29-NOV-2026	RRL	X.00-17ECO02 : StarLet 1.9.2 (TheWorks 48-121): a refused CLI$K_NUM value is reported with what is expected (an unsigned
 **				decimal, 0x hexadecimal or 0 octal number; one of more than 64 bits as out of range), through $LOG_FAO; any leading blank
 **				(isspace(): LF, CR, VT, FF too, not only SP and HT) is refused - strtoull() skipped it, so "\n5" was taken for 5.
+**
+**	29-NOV-2026	RRL	X.00-17ECO03 : StarLet 1.9.2 (TheWorks todo of 29-NOV-2026): __cli$parse_verb() ignored the status of
+**				__cli$add_item2ctx() for the verb, so an allocation failure there was logged ("Insufficient memory") and
+**				the parse returned STS$K_SUCCESS with no verb in the context (or the parent of a sub-verb only); it now
+**				fails the parse.  __cli$add_item2ctx() returns STS$K_FATAL for no memory (was STS$K_ERROR), as the
+**				context allocation of __cli$parse() and the reference manual say; both messages through $LOG_FAO.
 **
 **--
 */
@@ -405,8 +411,8 @@ CLI_ITEM	*avp, *avp2;
 	if ( !(avp = calloc(1, sizeof(CLI_ITEM))) )
 		{
 		return	(clictx->opts & CLI$M_OPSIGNAL)
-			? $LOG(STS$K_ERROR, "Insufficient memory, errno=%d", errno)
-			: STS$K_ERROR;
+			? $LOG_FAO(STS$K_FATAL, "Insufficient memory, errno=!SL", errno)
+			: STS$K_FATAL;
 		}
 
 	/* Store a given item: parameter or qualifier into the context */
@@ -1126,8 +1132,11 @@ char		*pverb;
 	 * so we will now matching arguments from 'argv' against
 	 * the verb's parameters and qualifiers list
 	 */
-	/* Insert new item into the CLI context list */
-	__cli$add_item2ctx (clictx, 0, vsel, pverb, 0);
+	/* Insert new item into the CLI context list; without it the parse would succeed with no verb (or with the
+	** parent of a sub-verb only), and __cli$dispatch() would run the wrong action or none
+	*/
+	if ( !(1 & (status = __cli$add_item2ctx (clictx, 0, vsel, pverb, 0))) )
+		return	status;
 
 	/* A container verb (it has sub-verbs): help directly after it, "SHOW /HELP", lists the sub-verbs;
 	** anything else is the sub-verb's word, looked up in vsel->next - the sub-verb owns the rest of
@@ -1229,7 +1238,7 @@ CLI_CTX	*ctx;
 
 	/* Create CLI-context area */
 	if ( !(*clictx = calloc(1, sizeof(CLI_CTX))) )
-		return	(opts & CLI$M_OPSIGNAL) ? $LOG(STS$K_FATAL, "Cannot allocate memory, errno=%d", errno) : STS$K_FATAL;
+		return	(opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_FATAL, "Cannot allocate memory, errno=!SL", errno) : STS$K_FATAL;
 	ctx = *clictx;
 	ctx->opts = opts;
 

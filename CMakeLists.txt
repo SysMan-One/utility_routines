@@ -241,6 +241,11 @@
 #					own sign, in the type of "a < b ? a : b" (utility_routines
 #					V.01-34ECO06); ctest minmax_types (tests/test_minmax_types.c,
 #					cmake/check_minmax_types.cmake): a non-integer operand must not compile.
+#		29-NOV-2026	RRL	1.9.2 (cont.): cli_routines X.00-17ECO03 - the CLI parse fails when there
+#					is no memory for the item of the verb (it logged "Insufficient memory"
+#					and succeeded; TheWorks todo of 29-NOV-2026).  ctest cli_*_nomem (Linux):
+#					the five CLI tests built again with tests/cli_nomem.c and tests/nomem.c,
+#					each of their parses repeated with each of its allocations failing.
 #---
 
 
@@ -375,6 +380,27 @@ if (BUILD_TESTING)
 	# The tables too, not only the engine this processor gets
 	add_test (NAME crc32_software COMMAND test_crc32)
 	set_tests_properties (crc32_software PROPERTIES ENVIRONMENT "STARLET_CRC32=SOFTWARE")
+
+	# 1.9.2: the allocation sweep of the CLI parser - each CLI test built once more, its parses recorded and, at the
+	# exit, repeated with every allocation of each made to fail in turn (tests/nomem.c, tests/cli_nomem.c): a parse
+	# must fail or be whole, never succeed half-built.  Linux only (the allocator replaced in the image, dlsym
+	# RTLD_NEXT); GCC and Clang (-include); not for a static image nor a sanitizer runtime linked into the image
+	# (Clang's default, GCC -static-libasan): its allocator would lose to the stand-in.  The sweep objects are built
+	# without the -include.
+	if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
+		AND NOT " ${CMAKE_C_FLAGS} ${CMAKE_EXE_LINKER_FLAGS} " MATCHES " -static(-pie)? |-static-lib(asan|ubsan|tsan|lsan) "
+		AND NOT (CMAKE_C_COMPILER_ID MATCHES "Clang" AND "${CMAKE_C_FLAGS}" MATCHES "-fsanitize" AND NOT "${CMAKE_C_FLAGS}" MATCHES "-shared-libsan"))
+		add_library (clinomem OBJECT tests/cli_nomem.c tests/nomem.c)
+		# The allocator stand-in is called while a sanitizer runtime sets itself up, before its shadow memory
+		# exists: it must not be instrumented
+		set_source_files_properties (tests/nomem.c PROPERTIES COMPILE_FLAGS -fno-sanitize=all)
+		foreach (t cli_features cli_help cli_nested cli_filepath cli_rules)
+			add_executable (test_${t}_nomem tests/test_${t}.c $<TARGET_OBJECTS:clinomem>)
+			target_compile_options (test_${t}_nomem PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_nomem.h)
+			target_link_libraries (test_${t}_nomem starlet ${CMAKE_DL_LIBS})
+			add_test (NAME ${t}_nomem COMMAND test_${t}_nomem)
+		endforeach()
+	endif()
 
 	# The typed destination wrappers of the scanner: the right types compile, a wrong one must not.
 	# GCC and Clang only (the flag that makes the diagnostic an error everywhere is theirs).
