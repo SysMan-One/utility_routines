@@ -81,7 +81,14 @@ Version 1.9.2 corrects these routines and macros; no interface is removed:
   `__cli$dispatch` could run the wrong action routine or none. A program now gets an error, as it
   already did when the memory ran out for a parameter or a qualifier; "Insufficient memory" for one
   of these returns `STS$K_FATAL` too (it was `STS$K_ERROR`; the low bit is clear in both), and
-  with `CLI$M_OPSIGNAL` it is logged as `%CLI_RTNS-F-` (was `%CLI_RTNS-E-`).
+  with `CLI$M_OPSIGNAL` it is logged as `%CLI_RTNS-F-` (was `%CLI_RTNS-E-`);
+- `__util$readconfig` returns `STS$K_ERROR` when the file cannot be read to its end (an I/O
+  error, or a directory given as the file). Before, a read error was taken for the end of the
+  file: the lines before it were taken and the status was that of a whole file, often
+  `STS$K_SUCCESS`. The error is logged with the file name, the line and `errno`, and no line cut
+  by it is taken. A line with a NUL octet before its comment is now refused with a message
+  (an error, like a line that is too long); before, the line ended at the NUL without a word,
+  and a long line with an early NUL was split into lines.
 
 ## Changes in Version 1.9.1
 
@@ -3208,9 +3215,14 @@ Reads the file line by line. Everything from a `!` to the end of a line is a com
 is inside a part in double or single quotes; the line is trimmed. A line that is not empty must be
 `-name=value` or `/name=value`; any other is reported with `$LOG()` at `STS$K_ERROR` and skipped.
 A line longer than 254 octets is an error too, unless the rest of it is a comment; the tail of such
-a line is dropped and is not read as a line of its own. A name that is not in the table is reported
-at `STS$K_WARN` and skipped: the file may serve several programs. Every message is logged with the
-facility `UTILS`, and the rest of the file is still processed.
+a line is dropped and is not read as a line of its own. A last line without a line feed is read as
+any other. A line with a NUL octet before its comment is an error too (since 1.9.2). A name that is
+not in the table is reported at `STS$K_WARN` and skipped: the file may serve several programs. Every
+message is logged with the facility `UTILS`, and the rest of the file is still processed.
+
+A read error of the file (since 1.9.2) is not taken for its end: it is logged with the file name,
+the line and `errno`, the reading stops there, the line it cut is not taken and the routine returns
+`STS$K_ERROR`, whatever the lines before it gave. The options set by those lines stay set.
 
 A value that begins and ends with the same quote, `"` or `'`, after the white space is trimmed, loses the
 two quotes (for every type); a lone or unbalanced quote stays in the value.
@@ -3227,7 +3239,7 @@ configuration file does not name another.
 |---|---|
 | `STS$K_SUCCESS` | Every line was taken |
 | `STS$K_INFO` | An option was unknown: it was skipped and logged, nothing else was wrong. The low bit is set, so it is not a failure |
-| `STS$K_ERROR` | No file name, a file that cannot be read, a bad value, a line that is not an option, an ambiguous abbreviation, `OPTS$K_CONF`, or a line that is too long |
+| `STS$K_ERROR` | No file name, a file that cannot be opened or read to its end, a bad value, a line that is not an option, an ambiguous abbreviation, `OPTS$K_CONF`, a line that is too long or holds a NUL octet |
 
 **Example**
 

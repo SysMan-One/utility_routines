@@ -1,6 +1,6 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-34ECO06"
-#define	__REV__		"1.34.6"
+#define	__IDENT__	"V.01-34ECO07"
+#define	__REV__		"1.34.7"
 
 
 /*
@@ -114,6 +114,11 @@
 **				the type of "a < b ? a : b" (int for int operands, the same values); a non-integer operand is refused at compile
 **				time.  The calls of the library give the same values: their operands
 **				stay in the int range.  tests/test_strings.c, tests/test_minmax_types.c.
+**	29-NOV-2026	RRL	V.01-34ECO07 : 1.9.2 (TheWorks todo of 29-NOV-2026): __util$readconfig() took a read error of the file
+**				for its end - fgets() returned NULL, ferror() was not asked - and returned the status of the part
+**				read.  The lines are read by s_util$cfgline(): a read error is logged with the file name, the line
+**				and errno and the routine returns STS$K_ERROR; a line which holds a NUL octet is refused with a
+**				message (it was cut at the NUL, or, longer than the buffer, split into lines).  tests/test_readconfig.c.
 */
 
 
@@ -1626,6 +1631,77 @@ ASC	*l_asc = (ASC *) a_opt->ptr;
 **++
 **  FUNCTIONAL DESCRIPTION:
 **
+**	Read one line of a configuration file, octet by octet, so that its length is known
+**	whatever it holds.  The line feed is not stored.  Up to <a_bufsz> - 1 octets are kept, as
+**	fgets() kept them; a line of <a_bufsz> - 1 octets or more is flagged long (with fgets() a
+**	line of <a_bufsz> - 2 octets still fitted with its LF) and the rest of it is read and
+**	dropped.  A last line without a line feed is a line.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_finp	The stream
+**	a_buf	Receives the line, NUL-terminated
+**	a_bufsz	The size of <a_buf>, at least 2
+**	a_len	Receives the number of octets kept in <a_buf>
+**	a_flags	Receives UTIL$M_CFG_LONG (<a_bufsz> - 1 octets or more), UTIL$M_CFG_NUL
+**		(a NUL octet among the octets kept)
+**
+**  RETURN VALUE:
+**	STS$K_SUCCESS	- a line is in <a_buf>;
+**	STS$K_WARN	- the end of the file, nothing was read;
+**	STS$K_ERROR	- a read error (ferror()); errno is the one of the failed read, the
+**			  octets of the line read so far are not to be used.
+**--
+*/
+enum	{
+	UTIL$M_CFG_LONG	= 1,
+	UTIL$M_CFG_NUL	= 2
+};
+
+static	int	s_util$cfgline	(
+		FILE *	a_finp,
+		char *	a_buf,
+		int	a_bufsz,
+		int *	a_len,
+		int *	a_flags
+			)
+{
+int	l_c = EOF, l_len = 0, l_flags = 0, l_any = 0;
+
+	while ( EOF != (l_c = getc(a_finp)) )
+		{
+		l_any = 1;
+
+		if ( '\n' == l_c )
+			break;
+
+		if ( l_len < (a_bufsz - 1) )
+			{
+			if ( !l_c )
+				l_flags |= UTIL$M_CFG_NUL;
+
+			a_buf[l_len++] = (char) l_c;
+			}
+
+		if ( l_len == (a_bufsz - 1) )
+			l_flags |= UTIL$M_CFG_LONG;
+		}
+
+	a_buf[l_len] = '\0';
+	*a_len = l_len;
+	*a_flags = l_flags;
+
+	if ( (EOF == l_c) && ferror(a_finp) )
+		return	STS$K_ERROR;
+
+	return	l_any ? STS$K_SUCCESS : STS$K_WARN;
+}
+
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
 **	Fill a table of typed option descriptors from a text configuration
 **	file. Each line has the form -name=value (or /name=value); text after a '!'
 **	is a comment, unless the '!' is inside "..." or '...'.  The name may be
@@ -1647,8 +1723,10 @@ ASC	*l_asc = (ASC *) a_opt->ptr;
 **			  file may serve several programs (the low bit is set: not a failure);
 **	STS$K_ERROR	- a bad file name, an unreadable file, a bad value, a line which does
 **			  not begin with '-' or '/', an ambiguous abbreviation, OPTS$K_CONF, a line
-**			  longer than 254 octets (unless the rest of it is a comment).
-**			  Every one of them is logged, the rest of the file is still processed.
+**			  longer than 254 octets (unless the rest of it is a comment), a line with a
+**			  NUL octet before its comment.  Every one of them is logged, the rest of the
+**			  file is still processed.  A read error of the file is logged too and ends
+**			  the reading: STS$K_ERROR, whatever the lines read before it gave.
 **--
 */
 int	__util$readconfig	(
@@ -1656,7 +1734,7 @@ int	__util$readconfig	(
 			OPTS *	a_opts
 			)
 {
-int	l_i, l_sts = STS$K_SUCCESS, l_rc, l_c, l_long, l_len, l_cut;
+int	l_i, l_sts = STS$K_SUCCESS, l_rc, l_flags, l_len, l_cut, l_errno;
 FILE	*l_finp;
 char	*l_argp, *l_valp, l_buf[256], l_ctx [320];
 size_t	l_namelen;
@@ -1674,22 +1752,36 @@ const OPTS	*l_opt = NULL;
 	/*
 	* We expect to see opts in form: -<options_name>=<options_value>
 	*/
-	for ( l_i = 1; fgets(l_buf, sizeof(l_buf), l_finp); l_i++ )
+	for ( l_i = 1; ; l_i++ )
 		{
-		/* A line longer than the buffer: the rest of it is dropped, not read as a line of its own */
-		l_long = (strlen(l_buf) == (sizeof(l_buf) - 1)) && ('\n' != l_buf[sizeof(l_buf) - 2]);
-		while ( l_long && (EOF != (l_c = getc(l_finp))) && ('\n' != l_c) )
-			;
+		/* The next line; the rest of a line longer than the buffer is dropped, not read as a line of its own */
+		if ( !(1 & (l_rc = s_util$cfgline(l_finp, l_buf, (int) sizeof(l_buf), &l_len, &l_flags))) )
+			{
+			if ( STS$K_WARN == l_rc )			/* The end of the file */
+				break;
 
-		l_len = (int) strlen(l_buf);
+			/* A read error is not the end of the file: what has been read is a part of it */
+			l_errno = errno;
+			fclose(l_finp);
+
+			return	$LOG_FAO(STS$K_ERROR, "!AZ :!SL : Error reading the file, errno = !SL, the rest of it is not read", a_fconf, l_i, l_errno);
+			}
 
 		if ( !(l_cut = __util$uncomment(l_buf, l_len, '!')) )
 			continue;
 
 		/* No comment marker in what has been read: a value cut short must not be taken as the value */
-		if ( l_long && (l_cut == l_len) )
+		if ( (UTIL$M_CFG_LONG & l_flags) && (l_cut == l_len) )
 			{
 			$LOG_FAO(STS$K_ERROR, "!AZ :!SL : The line is longer than !UL octets, skip", a_fconf, l_i, (unsigned) (sizeof(l_buf) - 2));
+			l_sts = STS$K_ERROR;
+			continue;
+			}
+
+		/* A NUL octet would end the line where it stands: what follows it would be lost unseen */
+		if ( (UTIL$M_CFG_NUL & l_flags) && memchr(l_buf, '\0', (size_t) l_cut) )
+			{
+			$LOG_FAO(STS$K_ERROR, "!AZ :!SL : The line holds a NUL octet, skip", a_fconf, l_i);
 			l_sts = STS$K_ERROR;
 			continue;
 			}

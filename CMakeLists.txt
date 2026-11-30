@@ -246,6 +246,11 @@
 #					and succeeded; TheWorks todo of 29-NOV-2026).  ctest cli_*_nomem (Linux):
 #					the five CLI tests built again with tests/cli_nomem.c and tests/nomem.c,
 #					each of their parses repeated with each of its allocations failing.
+#		29-NOV-2026	RRL	1.9.2 (cont.): utility_routines V.01-34ECO07 - __util$readconfig() fails
+#					on a read error of the file (it was taken for the end of the file) and
+#					refuses a line with a NUL octet (TheWorks todo of 29-NOV-2026).  ctest
+#					readconfig (tests/test_readconfig.c); on Linux with -Wl,--wrap=fopen for
+#					an I/O fault after each N octets of the file.
 #---
 
 
@@ -353,7 +358,7 @@ if (BUILD_TESTING)
 	enable_testing()
 
 	set (STARLET_TESTS status_convention cli_features tlv cli_help log_overflow setlogfd putmsg_fao cli_nested cli_filepath fao_addr pattern_match log_fao base64 crc32 lookup_key
-		fao_edge fao_macro tlv_hostile cli_rules queue strings params log_misc log_tls scan_fao)
+		fao_edge fao_macro tlv_hostile cli_rules queue strings params log_misc log_tls scan_fao readconfig)
 	# logrotate: Windows passes it (Windows 11, 22-OCT-2026); Wine does not - its delete-pending name of a removed,
 	# still-open file differs from Windows, so a cross build that runs its tests under Wine leaves it out
 	if (NOT (WIN32 AND CMAKE_CROSSCOMPILING_EMULATOR MATCHES "wine"))
@@ -376,6 +381,13 @@ if (BUILD_TESTING)
 		endif()
 		add_test (NAME ${t} COMMAND test_${t})
 	endforeach()
+
+	# 1.9.2: an I/O fault of the configuration file after each N octets - the fopen() of the library comes to the
+	# test (GNU ld/lld --wrap), which hands it a stream that fails with EIO.  Linux (glibc, musl: fopencookie)
+	if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+		target_compile_definitions (test_readconfig PRIVATE __TEST_FOPEN_WRAP__)
+		target_link_libraries (test_readconfig "-Wl,--wrap=fopen")
+	endif()
 
 	# The tables too, not only the engine this processor gets
 	add_test (NAME crc32_software COMMAND test_crc32)
