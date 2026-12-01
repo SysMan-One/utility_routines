@@ -109,6 +109,10 @@
 **				insertions of the same free entry at once could both link it.  The removals store ENTRY.queue = NULL
 **				with release and the claim is an acquire: an entry taken off one queue and inserted into another
 **				at once, under two different locks, is ordered on weakly ordered CPUs too.  No API or layout change.
+**	 1-DEC-2026	RRL	1.9.4: MinGW-w64 reads the time by GetSystemTimeAsFileTime() (clock_gettime() is in winpthreads:
+**				a win32-thread toolchain does not link it, and it makes a program need libwinpthread-1.dll);
+**				QUEUE_INITIALIZER initializes the SRWLOCK of a queue on Windows (SRWLOCK_INIT); __util$fill copies
+**				in plain int bounds (GCC 14 on mips64el saw a memcpy() of up to SIZE_MAX).
 **
 */
 
@@ -260,7 +264,21 @@ inline static	int	s___time(struct timespec *tv)		/* the same name as the POSIX o
 #if    1
 
 #if defined(__MINGW32__)
-	clock_gettime(CLOCK_REALTIME, tv);	/* MinGW-w64 (winpthreads) has it, its <time.h> has no TIME_UTC */
+	/*
+	 * MinGW-w64's <time.h> has no TIME_UTC, and its clock_gettime() is in winpthreads, which a toolchain of the
+	 * win32 thread model does not link, and which makes every program need libwinpthread-1.dll: the system
+	 * time of Windows, 100 ns ticks from 1-JAN-1601, is converted here (StarLet 1.9.4)
+	 */
+	{
+	FILETIME	ft;
+	unsigned long long ticks;
+
+	GetSystemTimeAsFileTime(&ft);
+	ticks = (((unsigned long long) ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+	ticks -= 116444736000000000ULL;			/* 1-JAN-1601 .. 1-JAN-1970 */
+	tv->tv_sec  = (time_t) (ticks / 10000000ULL);
+	tv->tv_nsec = (long) ((ticks % 10000000ULL) * 100);
+	}
 #else
 	timespec_get(tv, TIME_UTC);
 #endif
@@ -410,7 +428,11 @@ typedef	struct	__queue	{
  *  ...
  * }
  */
+#if _WIN32
+#define	QUEUE_INITIALIZER { (ENTRY *) 0, (ENTRY *) 0, SRWLOCK_INIT, 0 }	/* the lock is a structure there */
+#else
 #define	QUEUE_INITIALIZER { (ENTRY *) 0, (ENTRY *) 0, 0, 0 }
+#endif
 
 #pragma	pack	(pop)
 
@@ -2458,10 +2480,14 @@ char *	_dst = (char *) dst;
 	if ( !dst || !src || (srcsz <= 0) || (dstsz < 0) )
 		return	STS$K_ERROR;
 
-	while ( dstsz )
+	/*
+	 * Both sizes are positive in the loop, and so the copy: said in plain int (GCC 14 on mips64el, after
+	 * $MIN went 64-bit in 1.9.2, lost the range and saw a memcpy() of up to SIZE_MAX, -Wstringop-overflow)
+	 */
+	while ( dstsz > 0 )
 		{
-		fillen = $MIN(srcsz, dstsz);
-		memcpy(_dst, src, fillen);
+		fillen = (srcsz < dstsz) ? srcsz : dstsz;
+		memcpy(_dst, src, (size_t) fillen);
 
 		dstsz	-= fillen;
 		_dst	+= fillen;

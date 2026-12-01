@@ -3,7 +3,7 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.9.3
+    Software Version:   STARLET Version 1.9.4
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
     Date:               29-NOV-2026
@@ -50,6 +50,20 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.9.4
+
+Version 1.9.4 corrects the build on platforms the regression tests had not reached; no interface
+or behaviour is changed:
+
+- MinGW-w64 (GCC and Clang): the time of the log is read with `GetSystemTimeAsFileTime()`, not
+  `clock_gettime()` of winpthreads, so a program needs no `libwinpthread-1.dll`;
+  `QUEUE_INITIALIZER` initializes the `SRWLOCK` of a queue with `SRWLOCK_INIT`; the default text
+  of a message without a record passes its number as `unsigned`/`int`, as its format says;
+- `__util$fill` copies in plain `int` bounds (GCC 14 on mips64el saw a `memcpy()` of up to
+  `SIZE_MAX`);
+- the test `minmax_types` gives `-ftrack-macro-expansion=0` only to a compiler that takes it
+  (Clang does not).
 
 ## Changes in Version 1.9.3
 

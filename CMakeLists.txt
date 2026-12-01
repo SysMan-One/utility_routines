@@ -263,13 +263,20 @@
 #					entry at once could both link it); the removals store ENTRY.queue = NULL
 #					with release, the claim is an acquire (an entry moved between two queues at
 #					once is ordered on weakly ordered CPUs).  ctest queue_mt, parts 3 to 5.
+#		 1-DEC-2026	RRL	VERSION -> 1.9.4: the build where CI had not passed (utility_routines
+#					V.01-34ECO10).  MinGW-w64: the log time by GetSystemTimeAsFileTime()
+#					(clock_gettime() is in winpthreads), QUEUE_INITIALIZER with SRWLOCK_INIT,
+#					the NOMSG text's number cast for its format; the tests link winpthreads
+#					static for their timing; test_cli_rules skips /dev/null there.
+#					__util$fill in int bounds (GCC 14 mips64el -Wstringop-overflow).  The
+#					minmax_types check probes -ftrack-macro-expansion=0 (Clang refuses it).
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.9.3 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.9.4 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.
@@ -394,6 +401,9 @@ if (BUILD_TESTING)
 		target_link_libraries (test_${t} starlet)
 		if (NOT WIN32)
 			target_link_libraries (test_${t} Threads::Threads)	# test_log_misc runs threads
+		elseif (MINGW)
+			# the timing of a few tests is clock_gettime(), in winpthreads there: linked static, no DLL to find
+			target_link_libraries (test_${t} -Wl,-Bstatic pthread -Wl,-Bdynamic)
 		endif()
 		add_test (NAME ${t} COMMAND test_${t})
 	endforeach()

@@ -293,11 +293,13 @@ int		l_st;
 	CHECK( !(1 & s_parse(0, 2, l_a, &l_ctx)), "'--tmp' is an error even for a FILE parameter");
 	__cli$cleanup(l_ctx);
 	}
+#ifndef	_WIN32		/* a DEVICE value is stat()-ed as /dev/<name>: there is no /dev/null on Windows */
 	{
 	char *l_a[] = { "dev", "/null" };
 	CHECK( (1 & s_parse(0, 2, l_a, &l_ctx)) && (1 & __cli$get_value(l_ctx, &s_pdev[0], &l_v)) && asc_eq(&l_v, "/null"), "a /name is the value of a pending DEVICE parameter");
 	__cli$cleanup(l_ctx);
 	}
+#endif
 	{
 	char *l_a[] = { "num", "/bogus" };
 	CHECK( !(1 & s_parse(0, 2, l_a, &l_ctx)), "'/bogus' for a NUM parameter is an error");

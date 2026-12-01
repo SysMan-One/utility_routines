@@ -1,6 +1,6 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-34ECO09"
-#define	__REV__		"1.34.9"
+#define	__IDENT__	"V.01-34ECO10"
+#define	__REV__		"1.34.10"
 
 
 /*
@@ -128,6 +128,10 @@
 **				with a compare and exchange (two insertions of one free entry at once could both link it); the
 **				removals release ENTRY.queue, the claim acquires it.  This module's code is unchanged.
 **				tests/test_queue_mt.c, parts 3 to 5.
+**	 1-DEC-2026	RRL	V.01-34ECO10 : 1.9.4: the default NOMSG text passes the message number as unsigned/int, as its
+**				format says (MinGW-w64 -Wformat: $MSG() is unsigned long).  utility_routines.h: the MinGW-w64
+**				time by GetSystemTimeAsFileTime(), QUEUE_INITIALIZER with SRWLOCK_INIT on Windows, __util$fill
+**				in int bounds.
 */
 
 
@@ -656,7 +660,7 @@ EMSG_RECORD *msgrec;
 	else	{							/* Format text message with the default FAO */
 		sev = $SEV(sts);
 		olen += snprintf(out + olen, UTIL$SZ_OUTBUF - olen, s_defmsgfao, s_severity[sev], sts,
-			$FAC(sts), $FAC(sts), sev, sev, $MSG(sts), $MSG(sts));
+			$FAC(sts), $FAC(sts), sev, sev, (unsigned) $MSG(sts), (int) $MSG(sts));
 		}
 
 	/* (v)snprintf() returns the length it WOULD have written - clamp before appending */
@@ -735,7 +739,7 @@ EMSG_RECORD *msgrec;
 	else	{							/* Format text message with the default FAO */
 		sev = $SEV(sts);
 		olen += snprintf(out + olen, UTIL$SZ_OUTBUF - olen, s_defmsgfao, s_severity[sev], sts,
-			$FAC(sts), $FAC(sts), (int) sev, (int) sev, $MSG(sts), $MSG(sts));
+			$FAC(sts), $FAC(sts), (int) sev, (int) sev, (unsigned) $MSG(sts), (int) $MSG(sts));
 		}
 
 
@@ -842,7 +846,7 @@ EMSG_RECORD *msgrec;
 	else	{							/* No record - the default diagnostic */
 		sev = $SEV(sts);
 		olen += snprintf(out + olen, UTIL$SZ_OUTBUF - olen, s_defmsgfao, s_severity[sev], sts,
-			$FAC(sts), $FAC(sts), (int) sev, (int) sev, $MSG(sts), $MSG(sts));
+			$FAC(sts), $FAC(sts), (int) sev, (int) sev, (unsigned) $MSG(sts), (int) $MSG(sts));
 		}
 
 	olen = $MIN(UTIL$SZ_OUTBUF - 1, olen);
@@ -926,7 +930,7 @@ EMSG_RECORD *msgrec;
 	else	{
 		sev = $SEV(sts);
 		olen += snprintf(out + olen, UTIL$SZ_OUTBUF - olen, s_defmsgfao, s_severity[sev], sts,
-			$FAC(sts), $FAC(sts), (int) sev, (int) sev, $MSG(sts), $MSG(sts));
+			$FAC(sts), $FAC(sts), (int) sev, (int) sev, (unsigned) $MSG(sts), (int) $MSG(sts));
 		}
 
 	olen = $MIN(UTIL$SZ_OUTBUF - 1, olen);
