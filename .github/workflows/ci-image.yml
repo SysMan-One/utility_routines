@@ -1,0 +1,45 @@
+name: CI image
+
+# Builds the images of ci/Dockerfile and pushes them to ghcr.io/<owner>/starlet-ci-<target>:v1, which the
+# Linux jobs of compilers.yml run in.  The tag v1 is raised by hand (here and in compilers.yml) when an image
+# changes in a way the jobs must not take unawares.
+
+on:
+  push:
+    paths: ['ci/Dockerfile', '.github/workflows/ci-image.yml']
+  schedule:
+    - cron: '17 3 * * 1'  # Mondays: the security updates of the base images
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [native, cross, debian12]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: The image name (ghcr.io wants the owner in lower case)
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/starlet-ci-${{ matrix.target }}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ci
+          target: ${{ matrix.target }}
+          push: true
+          tags: |
+            ${{ steps.name.outputs.image }}:v1
+            ${{ steps.name.outputs.image }}:${{ github.sha }}

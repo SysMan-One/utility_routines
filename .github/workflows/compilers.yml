@@ -3,6 +3,8 @@ name: Compilers
 # The compiler / target matrix beside ci.yml: other GCC and Clang versions, ILP32,
 # cross builds run under qemu-user (big-endian MIPS among them), macOS and Windows.
 # Every CMake build is -Wall -Wextra -Werror (MSVC: /W3, no /WX) and runs CTest.
+# The Linux jobs run in the images of ci/Dockerfile (ci-image.yml pushes them to ghcr.io), which hold their
+# toolchains: no apt-get from the Ubuntu mirror in a run.  The sanitizers want ptrace (LeakSanitizer).
 
 on:
   push:
@@ -13,12 +15,11 @@ jobs:
   # TTR-RTR's compiler: Debian 12, GCC 12
   gcc12-debian12:
     runs-on: ubuntu-24.04
-    container: debian:12
+    container:
+      image: ghcr.io/sysman-one/starlet-ci-debian12:v1
+      credentials: { username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install GCC 12 and CMake
-        run: apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev make cmake
 
       - name: Build and test (CMake / CTest)
         run: |
@@ -33,11 +34,12 @@ jobs:
       matrix:
         version: [13, 14]
     runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/sysman-one/starlet-ci-native:v1
+      credentials: { username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
+      options: --cap-add=SYS_PTRACE
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install GCC ${{ matrix.version }} (when the runner image lacks it)
-        run: command -v gcc-${{ matrix.version }} || { sudo apt-get update && sudo apt-get install -y gcc-${{ matrix.version }}; }
 
       - name: Build and test (CMake / CTest)
         run: |
@@ -52,11 +54,12 @@ jobs:
       matrix:
         version: [16, 18]
     runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/sysman-one/starlet-ci-native:v1
+      credentials: { username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
+      options: --cap-add=SYS_PTRACE
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install Clang ${{ matrix.version }} and its sanitizer runtimes
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-${{ matrix.version }} libclang-rt-${{ matrix.version }}-dev
 
       - name: Build and test (CMake / CTest)
         run: |
@@ -74,11 +77,11 @@ jobs:
   # ILP32 on x86: 32-bit pointers, long and size_t (the FAO parameters, the SCAN_FAO wrappers)
   x86-32:
     runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/sysman-one/starlet-ci-native:v1
+      credentials: { username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install gcc-multilib
-        run: sudo apt-get update && sudo apt-get install -y gcc-multilib
 
       - name: Build and test (CMake / CTest, -m32)
         run: |
@@ -101,15 +104,15 @@ jobs:
           - { name: ppc64el,  triple: powerpc64le-linux-gnu,   processor: ppc64le, qemu: ppc64le }
     name: cross-qemu (${{ matrix.name }})
     runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/sysman-one/starlet-ci-cross:v1
+      credentials: { username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
     env:
       TRIPLE: ${{ matrix.triple }}
       PROCESSOR: ${{ matrix.processor }}
       QEMU: qemu-${{ matrix.qemu }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Install the cross compiler and qemu-user
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends "gcc-${TRIPLE}" "libc6-dev-${{ matrix.name }}-cross" qemu-user
 
       - name: Build and test (CMake / CTest under qemu-user)
         run: |
