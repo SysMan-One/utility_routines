@@ -3,7 +3,7 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.9.2
+    Software Version:   STARLET Version 1.9.3
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
     Date:               29-NOV-2026
@@ -50,6 +50,35 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.9.3
+
+Version 1.9.3 corrects the inline routines of the spin lock and of the queues in `utility_routines.h`; no interface is removed and no
+structure layout is changed:
+
+- the spin lock (`__util$lockspin`, `$LOCK_LONG`) gives up with `STS$K_ERROR` when its tries run out
+  (about 4 billion; each read of a held lock is one try, and a failed exchange costs one at least). Before, the wait took
+  the counter to 0 and the decrement of the outer loop then wrapped it to 0xFFFFFFFF, so a lock
+  that stayed held was waited for forever. A lock that is taken by others again and again uses
+  the tries up as well. On a give-up the lock word is left as it was;
+- `__util$insqtail` and `__util$insqhead` (`$INSQTAIL`, `$INSQHEAD`) make the check "is the entry
+  on a queue already" under the lock of the queue, in one atomic compare and exchange of the `queue`
+  word of the `ENTRY` (the new inline routine `__util$q_claim`). Before, the check was made before
+  the lock, and two threads that inserted the same free entry at once, into one queue or into two,
+  could both link it. The return values are the same, but `UTIL$S_NOLOCK` can now be returned before
+  the check, as the lock is taken first. Without the GNU atomics and outside Windows (the plain C
+  fallback) the claim is exact only for insertions into one queue;
+- the removals (`__util$remqhead`, `__util$remqtail`, `__util$remqent`, `__util$clrqueue`) set the
+  `queue` word of the `ENTRY` to NULL with a release store, after its links are cleared, and the
+  claim of an insertion is an acquire: an entry taken off one queue and inserted into another at
+  once, under the locks of two different queues, has its links ordered on weakly ordered CPUs (ARM,
+  MIPS, PowerPC) as well (with the GNU atomics or under Windows). Before, nothing ordered them.
+
+The regression test `queue_mt` (and `queue_mt_tsan`) has three more parts: a lock that stays taken
+(`$LOCK_LONG` returns `STS$K_ERROR`), all threads inserting one free entry at once (it must end
+on one queue, once, and the threads of the other queue get `UTIL$S_INQUE`), and an entry taken off
+the middle of one queue while the other threads insert it into another (under ThreadSanitizer the
+test reports a data race when the release and acquire are made relaxed). The `utility_routines` module is V.01-34ECO09.
 
 ## Changes in Version 1.9.2
 
@@ -3364,7 +3393,11 @@ inline	static int __util$lockspin (void volatile * lock);
 Spins until the lock is free, then takes it (it sets the `int` to 1 with an atomic exchange). Taking
 the lock is an acquire and `__util$unlockspin()` is a release: what one holder wrote under the lock
 is seen by the next. The wait reads the lock word with an atomic load (since 1.9.2). The
-routine gives up after about 4 billion tries. The lock is not recursive: a thread that takes it
+routine gives up with `STS$K_ERROR` after about 4 billion tries (since 1.9.3; each read of a held lock
+is one try, and a failed exchange costs one at least). Before 1.9.3 the wait took the counter to 0 and the outer
+decrement wrapped it to 0xFFFFFFFF, so a lock that stayed held was waited for forever. A lock that
+is taken by others again and again uses the tries up as well. On a give-up the lock word is left as
+it was. The lock is not recursive: a thread that takes it
 twice waits for itself until it gives up.
 
 **Condition Values Returned**
@@ -3452,8 +3485,13 @@ inline static int __util$insqtail (void * que, void * ent, unsigned * count);
 
 **Description**
 
-Links the element after the last. If the element is in this queue already, the call does nothing
-and returns `STS$K_SUCCESS`, and *count* is not set. If it is in another queue, it is refused.
+Links the element after the last. The lock of the queue is taken first, and the check "is the
+element on a queue already" is made under it, in one atomic compare and exchange of the `queue`
+word of the `ENTRY` (since 1.9.3; before, it was made before the lock, and two threads inserting the
+same free element at once could both link it). If the element is in this queue already, the call
+does nothing and returns `STS$K_SUCCESS`, and *count* is not set. If it is in another queue, it is
+refused. Without the GNU atomics and outside Windows (the plain C fallback) the claim is exact only
+for insertions into one queue.
 The `ENTRY` of a new element must be zeroed (its *queue* must be null) before the first insertion.
 
 **Condition Values Returned**
@@ -3485,8 +3523,8 @@ As `__util$insqtail()`.
 
 **Description**
 
-Links the element before the first. The same rules as `__util$insqtail()`, and the same condition
-values (in 1.6.11 every failure of this routine was a plain `STS$K_ERROR`).
+Links the element before the first. The same rules as `__util$insqtail()` (the check on a queue
+is made under the lock, since 1.9.3), and the same condition values (in 1.6.11 every failure of this routine was a plain `STS$K_ERROR`).
 
 **Condition Values Returned**
 

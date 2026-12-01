@@ -256,13 +256,20 @@
 #					lock word with an atomic load, ENTRY.queue and __QUEUE.count are relaxed
 #					atomics, $QUECOUNT.  ctest queue_mt (tests/test_queue_mt.c, POSIX threads)
 #					and, where -fsanitize=thread builds and runs, queue_mt_tsan.
+#		 1-DEC-2026	RRL	VERSION -> 1.9.3. utility_routines V.01-34ECO09 - __util$lockspin() gives
+#					up with STS$K_ERROR when its tries run out (a lock that stayed held was
+#					waited for forever); __util$insqtail()/__util$insqhead() claim ENTRY.queue
+#					under the lock with a compare and exchange (two insertions of one free
+#					entry at once could both link it); the removals store ENTRY.queue = NULL
+#					with release, the claim is an acquire (an entry moved between two queues at
+#					once is ordered on weakly ordered CPUs).  ctest queue_mt, parts 3 to 5.
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.9.2 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.9.3 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.

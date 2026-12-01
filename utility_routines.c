@@ -1,6 +1,6 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-34ECO08"
-#define	__REV__		"1.34.8"
+#define	__IDENT__	"V.01-34ECO09"
+#define	__REV__		"1.34.9"
 
 
 /*
@@ -123,6 +123,11 @@
 **				load of the lock word (it was a plain read, a data race), takes the lock with an acquire exchange and
 **				releases it with a release store; ENTRY.queue and __QUEUE.count are relaxed atomics; $QUECOUNT.
 **				This module's code is unchanged.  tests/test_queue_mt.c.
+**	 1-DEC-2026	RRL	V.01-34ECO09 : 1.9.3, utility_routines.h: __util$lockspin() gives up when its tries run out (it waited
+**				forever for a lock that stayed held); the insertions claim ENTRY.queue under the lock of their queue
+**				with a compare and exchange (two insertions of one free entry at once could both link it); the
+**				removals release ENTRY.queue, the claim acquires it.  This module's code is unchanged.
+**				tests/test_queue_mt.c, parts 3 to 5.
 */
 
 

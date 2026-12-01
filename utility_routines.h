@@ -102,6 +102,14 @@
 **				loaded and stored as relaxed atomics (__UTIL$RLX_LOAD/__UTIL$RLX_STORE); $QUECOUNT reads the count
 **				without the lock.  No API or layout change.  tests/test_queue_mt.c.
 **
+**	 1-DEC-2026	RRL	1.9.3: __util$lockspin() gives up with STS$K_ERROR when its tries run out (about 4 billion); before,
+**				the wait took the counter to 0 and the outer decrement wrapped it, so a lock that stayed held was
+**				waited for forever.  __util$insqtail()/__util$insqhead() claim ENTRY.queue under the lock of their
+**				queue with a compare and exchange (__util$q_claim); before, they checked it before the lock and two
+**				insertions of the same free entry at once could both link it.  The removals store ENTRY.queue = NULL
+**				with release and the claim is an acquire: an entry taken off one queue and inserted into another
+**				at once, under two different locks, is ordered on weakly ordered CPUs too.  No API or layout change.
+**
 */
 
 #if _WIN32
@@ -410,21 +418,35 @@ typedef	struct	__queue	{
  * The words of a queue which are read by a thread that does not hold the spin lock of that queue:
  *	ENTRY.queue	- the queue routines read it to tell "on this queue" from "on another one or on none",
  *			  holding the lock of their own queue only, while the routines of another queue may
- *			  change it under the lock of that one; __util$insqtail/insqhead() read it before they
- *			  take any lock (exact only for an entry that the inserting thread holds, off the queues);
+ *			  change it under the lock of that one; __util$insqtail/insqhead() claim it under the
+ *			  lock of their queue with a compare and exchange (__util$q_claim, since 1.9.3);
  *	__QUEUE.count	- $QUECOUNT reads it with no lock at all.
  * They are loaded and stored as atomics with no ordering of their own (relaxed): a plain access of a word
  * that another thread may store at the same time is a data race (C11 5.1.2.4), ThreadSanitizer reports it,
  * and the compiler may split or repeat such an access.  The ordering of the rest of the queue - the head,
  * the tail, the links of the entries - comes from the spin lock (acquire when it is taken, release when it
  * is given back).  A compiler with no GNU atomics (MSVC) keeps the plain accesses.
+ *
+ * One exception (since 1.9.3): an entry leaves a queue with ENTRY.queue set to NULL by a release store
+ * (__UTIL$REL_STORE) after its links are cleared, and __util$q_claim() takes it for another queue with an
+ * acquire compare and exchange.  The two run under the locks of two different queues, which order nothing
+ * between them: without the pair, a weakly ordered CPU (ARM, MIPS, PowerPC) could let the clearing of the
+ * links by the remover land after the new links of the inserter, or a walk of the old queue read a link
+ * the inserter has already changed.  MSVC: InterlockedExchangePointer() and InterlockedCompareExchangePointer()
+ * (full barriers); a compiler with neither keeps a plain store and is ordered on a strongly ordered CPU only.
  */
 #if defined(__GNUC__)
 #define	__UTIL$RLX_LOAD(lval)		__atomic_load_n(&(lval), __ATOMIC_RELAXED)
 #define	__UTIL$RLX_STORE(lval, val)	__atomic_store_n(&(lval), (val), __ATOMIC_RELAXED)
+#define	__UTIL$REL_STORE(lval, val)	__atomic_store_n(&(lval), (val), __ATOMIC_RELEASE)
+#elif defined(_WIN32)
+#define	__UTIL$RLX_LOAD(lval)		(lval)
+#define	__UTIL$RLX_STORE(lval, val)	((lval) = (val))
+#define	__UTIL$REL_STORE(lval, val)	((void) InterlockedExchangePointer((PVOID volatile *) &(lval), (val)))
 #else
 #define	__UTIL$RLX_LOAD(lval)		(lval)
 #define	__UTIL$RLX_STORE(lval, val)	((lval) = (val))
+#define	__UTIL$REL_STORE(lval, val)	((lval) = (val))
 #endif
 
 /*	The number of entries in the queue, read without its lock: a snapshot, which may be stale by the time it
@@ -635,11 +657,23 @@ int	status = 0;
 	 * the word with an atomic load (relaxed: the exchange after it orders); before 1.9.2 it was a plain
 	 * read - a data race on the lock word, and the compiler was free to read it once only and spin on
 	 * the copy (GCC 14 -O2 did: the wait was not a wait, each round was an exchange).
+	 *
+	 * <i> counts the tries, an exchange or a read of a held lock each, and the routine gives up with
+	 * STS$K_ERROR when they run out (about 4 billion).  Before 1.9.3 the wait counted <i> down to 0 and
+	 * the decrement of the outer loop then turned it to 0xFFFFFFFF: a lock that stayed held was waited
+	 * for forever.  Each failed exchange takes one try at least, so a lock that is taken by others
+	 * again and again uses the tries up as well.
 	 */
-	for ( ; i && __atomic_exchange_n((int *) lock, 1, __ATOMIC_ACQUIRE); i--)
-		for (; i && __atomic_load_n((int *) lock, __ATOMIC_RELAXED); i--);
+	for ( ;; )
+		{
+		if ( !__atomic_exchange_n((int *) lock, 1, __ATOMIC_ACQUIRE) )
+			return	STS$K_SUCCESS;
 
-	return	i ? STS$K_SUCCESS : STS$K_ERROR;
+		do	{
+			if ( !--i )
+				return	STS$K_ERROR;
+			} while ( __atomic_load_n((int *) lock, __ATOMIC_RELAXED) );
+		}
 #endif
 }
 
@@ -705,6 +739,53 @@ inline static void __util$q_unlink (__QUEUE * que, ENTRY * ent)
 
 
 /*
+ * Description: Claim an entry for the queue <que>: set ENTRY.queue from NULL to <que> in one atomic step
+ *	(compare and exchange).  The caller holds the spinlock of <que>.  Two threads that insert the same
+ *	free entry at once - into this queue or into two queues, each under its own lock - cannot both claim
+ *	it: one of them sees the queue the other one has put there.  Before 1.9.3 the insertion read
+ *	ENTRY.queue before it took the lock and then stored it: both threads saw NULL and linked it twice.
+ *
+ * Input:
+ *	ent:	The ENTRY to claim
+ *	que:	The queue it is to be inserted into
+ *
+ * Output:
+ *	was:	When the claim fails: the queue the entry is on (<que> itself, or another one)
+ *
+ * Return:
+ *	1	- claimed, ENTRY.queue is <que> now
+ *	0	- the entry is on a queue (*was)
+ */
+inline static int __util$q_claim (ENTRY * ent, void * que, void ** was)
+{
+void *	_exp = NULL;
+
+#if defined(__GNUC__)
+	/*
+	 * Acquire on success: it pairs with the release store of NULL by the routine that took the entry off
+	 * its last queue (under the lock of that queue, not of this one), so the links that routine cleared
+	 * are seen cleared before this insertion writes new ones.  Relaxed on failure: nothing is written.
+	 */
+	if ( __atomic_compare_exchange_n(&ent->queue, &_exp, que, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED) )
+		return	1;
+#elif defined(_WIN32)
+	if ( !(_exp = InterlockedCompareExchangePointer((PVOID volatile *) &ent->queue, que, NULL)) )
+		return	1;
+#else
+	/* No atomics: exact for the inserts into one queue (its lock is held), not across two queues */
+	if ( !(_exp = ent->queue) )
+		{
+		ent->queue = que;
+		return	1;
+		}
+#endif
+
+	*was = _exp;
+	return	0;
+}
+
+
+/*
  * Description: Remove all entries from the given queue
  *
  * Input:
@@ -742,7 +823,7 @@ ENTRY *	_ent, * _next;
 		{
 		_next = _ent->right;
 		_ent->left = _ent->right = NULL;
-		__UTIL$RLX_STORE(_ent->queue, NULL);
+		__UTIL$REL_STORE(_ent->queue, NULL);
 		}
 
 	__UTIL$RLX_STORE(_que->count, 0);
@@ -783,18 +864,23 @@ void *	_entque;
 	if ( !_que || !ent || !count )
 		return	UTIL$S_INVARG;
 
-	/* Check that ENTRY has not been in the a __QUEUE already */
-	if ( (_entque = __UTIL$RLX_LOAD(_entnew->queue)) == que )
-		return	STS$K_SUCCESS;	/* Already: in the __QUEUE*/
-	else if ( _entque )		/*    in other __QUEUE	*/
-		return	UTIL$S_INQUE;
-
-
 	/*
 	 * Acquire lock
 	 */
 	if ( !(1 & __util$lockspin( &_que->lock)) )
 		return	UTIL$S_NOLOCK;
+
+	/*
+	 * Claim the entry under the lock, in one atomic step: the check "not on a queue" and the store of
+	 * ENTRY.queue cannot be split by another insertion of the same entry (__util$q_claim)
+	 */
+	if ( !__util$q_claim(_entnew, que, &_entque) )
+		{
+		__util$unlockspin(&_que->lock);
+
+		return	(_entque == que) ? STS$K_SUCCESS	/* Already: in the __QUEUE, nothing is changed	*/
+				: UTIL$S_INQUE;		/*    in other __QUEUE				*/
+		}
 
 	*count = _que->count;
 
@@ -804,7 +890,6 @@ void *	_entque;
 
 	_entnew->left	= _entold;
 	_entnew->right	= NULL;
-	__UTIL$RLX_STORE(_entnew->queue, que);
 	_que->tail	= _entnew;
 
 	__UTIL$RLX_STORE(_que->count, _que->count + 1);
@@ -841,17 +926,23 @@ void *	_entque;
 	if ( !_que || !ent || !count )
 		return	UTIL$S_INVARG;
 
-	/* Check that ENTRY has not been in the a __QUEUE already */
-	if ( (_entque = __UTIL$RLX_LOAD(_entnew->queue)) == que )
-		return	STS$K_SUCCESS;	/* Already: in the __QUEUE*/
-	else if ( _entque )		/*    in other __QUEUE	*/
-		return	UTIL$S_INQUE;
-
 	/*
 	 * Acquire lock
 	 */
 	if ( !(1 & __util$lockspin( &_que->lock)) )
 		return	UTIL$S_NOLOCK;
+
+	/*
+	 * Claim the entry under the lock, in one atomic step: the check "not on a queue" and the store of
+	 * ENTRY.queue cannot be split by another insertion of the same entry (__util$q_claim)
+	 */
+	if ( !__util$q_claim(_entnew, que, &_entque) )
+		{
+		__util$unlockspin(&_que->lock);
+
+		return	(_entque == que) ? STS$K_SUCCESS	/* Already: in the __QUEUE, nothing is changed	*/
+				: UTIL$S_INQUE;		/*    in other __QUEUE				*/
+		}
 
 	*count = _que->count;
 
@@ -861,7 +952,6 @@ void *	_entque;
 
 	_entnew->right	= _entold;
 	_entnew->left	= NULL;
-	__UTIL$RLX_STORE(_entnew->queue, que);
 	_que->head = _entnew;
 
 	__UTIL$RLX_STORE(_que->count, _que->count + 1);
@@ -922,7 +1012,7 @@ ENTRY *	_ent = (ENTRY *) ent;
 	**  that has to be re-pointed.
 	*/
 	__util$q_unlink(_que, _ent);
-	__UTIL$RLX_STORE(_ent->queue, NULL);
+	__UTIL$REL_STORE(_ent->queue, NULL);
 
 	/*
 	 * Reset head & tail if queue is empty
@@ -977,7 +1067,7 @@ ENTRY *	_ent;
 	if ( (_ent = _que->tail) )
 		{
 		__util$q_unlink(_que, _ent);
-		__UTIL$RLX_STORE(_ent->queue, NULL);
+		__UTIL$REL_STORE(_ent->queue, NULL);
 
 		/*
 		 * Reset head & tail if queue is empty
@@ -1032,7 +1122,7 @@ ENTRY *	_ent;
 	if ( (_ent = _que->head) )
 		{
 		__util$q_unlink(_que, _ent);
-		__UTIL$RLX_STORE(_ent->queue, NULL);
+		__UTIL$REL_STORE(_ent->queue, NULL);
 
 		/*
 		 * Reset head & tail if queue is empty

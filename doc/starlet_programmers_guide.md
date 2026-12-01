@@ -2100,13 +2100,23 @@ a random sequence of every operation against a plain array):
   moving the entry that is at the end already is a success and changes nothing; an entry that is not
   on this queue, or a NULL argument, is `STS$K_ERROR`. The routines take the entry as `void *`
   (they were declared with `void **ent`, which did not agree with what the macros pass).
-* **The lock** is a spin lock. `$LOCK_LONG` (`__util$lockspin`) tries about four billion times and gives
-  up with `STS$K_ERROR`, so it does not hang forever; `$UNLOCK_LONG` releases it. It is not recursive.
+* **The lock** is a spin lock. `$LOCK_LONG` (`__util$lockspin`) tries about four billion times (each read of a held lock is one try,
+  and a failed exchange costs one at least) and gives up with `STS$K_ERROR`, leaving the lock
+  word as it was; since 1.9.3 it really does: before, a lock that stayed held was waited for forever,
+  and a lock taken by others again and again uses the tries up too. `$UNLOCK_LONG` releases it. It is not recursive.
   Use it for short critical sections. Taking it is an acquire and releasing it a release, so what one
   holder wrote under it is seen by the next; since 1.9.2 the wait is an atomic load, and the lock and
-  the queues are clean under ThreadSanitizer (`-fsanitize=thread`) as long as an entry off the queues
-  is inserted only by the thread that holds it: the check "already on this queue / on another one" of
-  `$INSQTAIL` and `$INSQHEAD` is made before the lock is taken.
+  the queues are clean under ThreadSanitizer (`-fsanitize=thread`). Since 1.9.3 the check "already on
+  this queue / on another one" of `$INSQTAIL` and `$INSQHEAD` is made under the lock of the queue, in
+  one atomic compare and exchange of `ENTRY.queue`, so two threads may insert the same free entry at
+  once (into one queue or two): it is linked once, and the other call gets `STS$K_SUCCESS` (this queue)
+  or `UTIL$S_INQUE` (another). Because the lock is taken first, `UTIL$S_NOLOCK` can come before that
+  check. Before 1.9.3 the check was made before the lock, and an entry off the queues had to be
+  inserted only by the thread that held it. Without the GNU atomics and outside Windows (the plain C
+  fallback) the claim is exact only for insertions into one queue. An entry may also be taken off one
+  queue and inserted into another at once by two threads: the removal stores NULL into `ENTRY.queue`
+  with release and the claim is an acquire (since 1.9.3), so the links are ordered on weakly ordered
+  CPUs too (with the GNU atomics or under Windows).
 * **The count without the lock.** A thread that does not hold the lock of a queue reads its count
   with `$QUECOUNT(que)` (since 1.9.2), not with `que->count`: the plain read is a data race with the
   routines that change it. The value may be stale by the time it is used.
@@ -2536,8 +2546,8 @@ rule on messages and may print as they like.
 | `cli_rules` | `SET`/`SETUP`, synonyms, surplus words, help of a sub-verb, the stored keyword and `__cli$get_keyword` (also an empty value), unknown qualifiers, the silent probe, `/q value`, date and number checks |
 | `cli_features_nomem` ... `cli_rules_nomem` | Since 1.9.2, Linux: each of the five CLI tests built again with `tests/cli_nomem.c` and `tests/nomem.c`; every `__cli$parse` of the test is done once more for each allocation it makes, with that allocation failing (alone, and with all later ones): the parse must fail and leave no context, or give the same context as without the failure; under ASan no leak |
 | `queue` | The empty-queue rule, the status codes, `remqent` of a stranger, the moves of the first, last and a middle entry, and a random walk of every routine against a plain array |
-| `queue_mt` | Since 1.9.2, POSIX threads: four threads take a counter and a pair of words under `$LOCK_LONG` (the counter exact, the pair never unequal), then move 64 entries between two queues with `$INSQHEAD`, `$INSQTAIL`, `$REMQHEAD`, `$REMQTAIL`, `$REMQENT`, `$MOVQHEAD` and `$MOVQTAIL` while one more thread reads `$QUECOUNT`; at the end each entry is on one queue once, the chains and the counts agree, and the visits written into the entries match the removals |
-| `queue_mt_tsan` | Since 1.9.2, where a program built with `-fsanitize=thread` runs (and the build is not sanitized already): `queue_mt` under ThreadSanitizer, any report fails it |
+| `queue_mt` | Since 1.9.2, POSIX threads: four threads take a counter and a pair of words under `$LOCK_LONG` (the counter exact, the pair never unequal), then move 64 entries between two queues with `$INSQHEAD`, `$INSQTAIL`, `$REMQHEAD`, `$REMQTAIL`, `$REMQENT`, `$MOVQHEAD` and `$MOVQTAIL` while one more thread reads `$QUECOUNT`; at the end each entry is on one queue once, the chains and the counts agree, and the visits written into the entries match the removals. Since 1.9.3 two more parts: (3) `$LOCK_LONG` on a lock that stays taken returns `STS$K_ERROR` and leaves the lock word as it was (not under ThreadSanitizer, too slow there; `alarm(300)` ends a hang); (4) all four threads insert one and the same free entry at once, two into one queue and two into another, 20000 rounds: the entry must end on one queue, once, and the two threads of the other queue get `UTIL$S_INQUE`; (5) one thread takes an entry off the middle of one queue with `$REMQENT` while the three others insert it into another (retrying while it is still on the first), 20000 rounds: it ends on the second queue, once, both chains consistent |
+| `queue_mt_tsan` | Since 1.9.2, where a program built with `-fsanitize=thread` runs (and the build is not sanitized already): `queue_mt` under ThreadSanitizer, any report fails it (part 3 is left out under it) |
 | `strings` | `hex2bin`, `bzero`, `fill`, `movc5`, `strelem`, `str2asc`, `strcat_rx`, `collapse`, `uncomment`, `mask2sym`/`val2sym`, `isinrange2`, the `timespec` helpers, `$ILE3INI` and the CRC-32 check value; exact-size buffers |
 | `params` | `OPTS` sizes and signedness, quotes, abbreviations, the status after errors, an untouched `argv`, 255-octet texts, the configuration file, `showparams` |
 | `readconfig` | Since 1.9.2: `__util$readconfig` with an I/O fault after each N octets of the file (Linux: the `fopen()` of the library linked to a test stream with `-Wl,--wrap=fopen`) - an error, logged with `errno`, no line cut by it taken; a directory as the file; a last line without a line feed; lines of 254 and 255 octets; a NUL octet in a value and in a comment |
