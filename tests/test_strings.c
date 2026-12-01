@@ -5,7 +5,7 @@
 **  ABSTRACT:  The small buffer and string helpers of utility_routines.h (bzero, fill, movc5,
 **	strelem, str2asc, strcat_rx, collapse, trim, uncomment, mask2sym/val2sym, isinrange2,
 **	$ISINRANGE, $MIN, $MAX and $RANGE over 64-bit and unsigned operands, the
-**	timespec helpers, $ILE3INI, the CRC-32 check value).  Buffers that must not be overrun
+**	timespec helpers, $ILE3INI, the CRC-32 check value, strstr and bin2hex).  Buffers that must not be overrun
 **	are malloc()ed to the exact size, so AddressSanitizer reports a stray octet.
 **
 **  AUTHOR:  StarLet Squad and Ruslan R. Laishev (AKA: BadAss SysMan)
@@ -542,6 +542,37 @@ int	l_i, l_n, l_changed = 0;
 	CHECK( 0 == l_changed, "hex2bin: an odd length or a non-hex character gives -1 and writes nothing (%d wrong)", l_changed);
 }
 
+/*
+ * __util$strstr(): a NULL or empty argument gives NULL before any arithmetic on it (the UBSan of
+ * Clang catches s2 + 1 with s2 = NULL, that of GCC does not); the region may hold NUL octets; a match at the very end is found.
+ * __util$bin2hex(): lower-case hex, NUL at dst[2n], nothing written past it, 0 octets give "".
+ */
+static void s_strstr_bin2hex (void)
+{
+char	l_s1[] = "ab\0cd\0abcxyz", l_s2[] = "abc";
+char	l_hex[16];
+const unsigned char	l_bin[] = {0x00, 0x0f, 0xa5, 0xff};
+
+	CHECK( NULL == __util$strstr(NULL, 4, l_s2, 3), "strstr: s1 NULL gives NULL");
+	CHECK( NULL == __util$strstr(l_s1, sizeof(l_s1) - 1, NULL, 3), "strstr: s2 NULL gives NULL");
+	CHECK( NULL == __util$strstr(NULL, 0, NULL, 0), "strstr: both NULL, zero lengths give NULL");
+	CHECK( NULL == __util$strstr(l_s1, 0, l_s2, 3), "strstr: s1len 0 gives NULL");
+	CHECK( NULL == __util$strstr(l_s1, sizeof(l_s1) - 1, l_s2, 0), "strstr: s2len 0 gives NULL");
+	CHECK( NULL == __util$strstr(l_s2, 2, l_s2, 3), "strstr: a pattern longer than the region gives NULL");
+	CHECK( l_s1 + 6 == __util$strstr(l_s1, sizeof(l_s1) - 1, l_s2, 3), "strstr: found past the NUL octets of the region");
+	CHECK( l_s1 + 3 == __util$strstr(l_s1, sizeof(l_s1) - 1, "c", 1), "strstr: a one-octet pattern");
+	CHECK( l_s1 + 9 == __util$strstr(l_s1, sizeof(l_s1) - 1, "xyz", 3), "strstr: a match at the end of the region");
+	CHECK( NULL == __util$strstr(l_s1, sizeof(l_s1) - 1, "xyzq", 4), "strstr: a pattern running past the end is not found");
+
+	memset(l_hex, 'Q', sizeof(l_hex));
+	CHECK( 8 == __util$bin2hex(l_bin, l_hex, sizeof(l_bin)), "bin2hex: returns 2 * n");
+	CHECK( !memcmp(l_hex, "000fa5ff", 9), "bin2hex: lower-case hex, NUL at dst[2n]");
+	CHECK( 'Q' == l_hex[9], "bin2hex: nothing written past dst[2n]");
+
+	memset(l_hex, 'Q', sizeof(l_hex));
+	CHECK( 0 == __util$bin2hex(l_bin, l_hex, 0) && !l_hex[0] && ('Q' == l_hex[1]), "bin2hex: 0 octets give an empty string");
+}
+
 int main (void)
 {
 	printf("== strings and buffers regression ==\n");
@@ -558,6 +589,7 @@ int main (void)
 	s_trim();
 	s_misc();
 	s_hex2bin();
+	s_strstr_bin2hex();
 
 	TEST_DONE();
 }

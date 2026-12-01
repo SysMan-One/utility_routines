@@ -6,7 +6,7 @@
 Delivered as `StarLet-<ident>.tar.gz`, unpacking into `starlet-<ident>/`.
 
 A small, freestanding-friendly C library of OpenVMS-flavoured building blocks for
-systems and embedded work. Portable C11 (GCC/Clang); tested on x86-64 and ARMv8
+systems and embedded work. Portable GNU C11 (GCC, Clang, MinGW-w64; not MSVC); tested on x86-64 and ARMv8
 (RK33xx/RK35xx), with a hardware CRC-32 path on ARMv8.
 
 ## Modules

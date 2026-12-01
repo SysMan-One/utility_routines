@@ -1,4 +1,10 @@
-# StarLet 1.6.11 - defects found while writing the reference (31-OCT-2026, not fixed yet)
+# StarLet 1.6.11 - defects found while writing the reference (31-OCT-2026)
+
+> **Archive.** The list as it stood in 1.6.11, before the fixes; "not fixed yet" in its first
+> title was true on 31-OCT-2026 only.  The items were worked on in 1.7.0 and 1.7.1 (the
+> "Changes in Version 1.7.0" sections of the Reference Manual, Appendix D of the Programmer's
+> Guide, the histories at the head of the sources).  The status of each item is not kept here:
+> this file is not a list of open defects and is not to plan work by.
 
 From the part-2 writer (starlet / cli_routines / avproto), several confirmed with AddressSanitizer:
 1. FAO: a control string ending in a lone "!", "!A", "!%" or "!n*" - the scanner reads past the NUL (ASan).

@@ -270,13 +270,17 @@
 #					static for their timing; test_cli_rules skips /dev/null there.
 #					__util$fill in int bounds (GCC 14 mips64el -Wstringop-overflow).  The
 #					minmax_types check probes -ftrack-macro-expansion=0 (Clang refuses it).
+#		 1-DEC-2026	RRL	VERSION -> 1.9.5. utility_routines V.01-34ECO11 - __util$strstr() checks
+#					its arguments before any pointer arithmetic on them, __util$out() does not
+#					clear its stack buffer; CMAKE_VERBOSE_MAKEFILE only in a top-level build;
+#					README: GNU C11.  tests/test_strings.c: strstr and bin2hex.
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.9.4 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.9.5 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.
@@ -284,7 +288,11 @@ include(CMakePrintHelpers)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-set(CMAKE_VERBOSE_MAKEFILE ON)
+# The verbose make output is for a build of StarLet itself, not for a project that takes it in by
+# add_subdirectory() (CMake 3.10 has no PROJECT_IS_TOP_LEVEL).
+if ( CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR )
+	set(CMAKE_VERBOSE_MAKEFILE ON)
+endif()
 set(CMAKE_COLOR_MAKEFILE   ON)
 set(CMAKE_C_STANDARD 11)
 #set (CMAKE_C_COMPILER /usr/bin/clang)                                                  # Only for debug\test purpose

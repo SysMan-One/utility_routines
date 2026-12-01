@@ -3,10 +3,10 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.9.4
+    Software Version:   STARLET Version 1.9.5
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
-    Date:               29-NOV-2026
+    Date:               1-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -50,6 +50,19 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.9.5
+
+Version 1.9.5 makes small corrections; no interface or result is changed:
+
+- `__util$strstr` checks its arguments before it does any arithmetic on them: with `s2` NULL the
+  routine computed `s2 + 1` before it returned NULL, undefined behaviour (the UBSan of Clang
+  reports it; GCC does not). The results are the same;
+- `__util$out` no longer clears its 1024-octet stack buffer on every call (the record written is
+  the length `vsnprintf()` gave, it needs no NUL);
+- `CMAKE_VERBOSE_MAKEFILE` is set only when StarLet is the top-level project, not in a project that
+  takes it in with `add_subdirectory()`;
+- the test `strings` checks `__util$strstr` with NULL and empty arguments and `__util$bin2hex`.
 
 ## Changes in Version 1.9.4
 

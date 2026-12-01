@@ -1,6 +1,6 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-34ECO10"
-#define	__REV__		"1.34.10"
+#define	__IDENT__	"V.01-34ECO11"
+#define	__REV__		"1.34.11"
 
 
 /*
@@ -132,6 +132,9 @@
 **				format says (MinGW-w64 -Wformat: $MSG() is unsigned long).  utility_routines.h: the MinGW-w64
 **				time by GetSystemTimeAsFileTime(), QUEUE_INITIALIZER with SRWLOCK_INIT on Windows, __util$fill
 **				in int bounds.
+**	 1-DEC-2026	RRL	V.01-34ECO11 : 1.9.5: __util$strstr() checks its arguments before s2 + 1 (pointer arithmetic on
+**				a NULL s2 was undefined behaviour; the results are the same).  __util$out() does not clear its
+**				1 KB stack buffer on every call.  tests/test_strings.c.
 */
 
 
@@ -3560,17 +3563,23 @@ char *	__util$strstr
 		size_t	s2len
 			)
 {
-char	*p1 = s1, *p2 = s2 + 1;
-size_t	p1len = s1len, cmplen = s2len - 1;
+char	*p1, *p2;
+size_t	p1len, cmplen;
 
 	/*
-	 * Sanity check ...
+	 * Sanity check ... before any arithmetic on the arguments: s2 + 1 with s2 = NULL is undefined
+	 * behaviour (the UBSan of Clang reports "applying non-zero offset to null pointer").
 	 */
 	if ( !s1 || !s2 || !s1len || !s2len )
 		return	NULL;
 
 	if ( s1len < s2len )
 		return	NULL;
+
+	p1 = s1;
+	p2 = s2 + 1;
+	p1len = s1len;
+	cmplen = s2len - 1;
 
 	/*
 	 * Special check for single-byte substring
@@ -3634,7 +3643,7 @@ unsigned	__util$out
 
 {
 va_list arglist;
-char	out[1024] = {0};
+char	out[1024];		/* no initializer: vsnprintf() fills it, the record is <olen> octets, no NUL needed */
 int	olen = 0;
 
 	va_start (arglist, fmt);
