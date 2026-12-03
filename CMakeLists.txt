@@ -274,13 +274,21 @@
 #					its arguments before any pointer arithmetic on them, __util$out() does not
 #					clear its stack buffer; CMAKE_VERBOSE_MAKEFILE only in a top-level build;
 #					README: GNU C11.  tests/test_strings.c: strstr and bin2hex.
+#		 3-DEC-2026	RRL	VERSION -> 1.9.6. utility_routines V.01-34ECO12 - the Windows code is
+#					chosen by _WIN32, never WIN32: __util$lockspin() tested WIN32 and
+#					__util$unlockspin() _WIN32, so a build without WIN32 defined (clang-cl
+#					without /DWIN32; MSVC did not compile that branch) locked with the GNU
+#					exchange and unlocked with ReleaseSRWLockExclusive() (TheWorks 49-61).  The compile checks
+#					scan_fao_types and minmax_types are given the build's C flags (and C++
+#					flags for minmax_types): in the -m32 job they compiled in 64-bit mode
+#					(TheWorks 48-96).
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.9.5 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.9.6 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.
@@ -471,16 +479,41 @@ if (BUILD_TESTING)
 
 	# The typed destination wrappers of the scanner: the right types compile, a wrong one must not.
 	# GCC and Clang only (the flag that makes the diagnostic an error everywhere is theirs).
+	# The build's own C flags go to each compile (TheWorks 48-96): the x86-32 job's -m32 is in CMAKE_C_FLAGS, so
+	# without them the check tested the 64-bit wrappers there.  Also the build type's flags (single-config generators: with a
+	# multi-config one CMAKE_BUILD_TYPE is empty and only CMAKE_C_FLAGS go), the compiler's first
+	# argument, the target and sysroot of a cross toolchain; the script splits the string as the build does.
 	if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+		string (TOUPPER "${CMAKE_BUILD_TYPE}" l_btype)
+		set (l_cflags "${CMAKE_C_COMPILER_ARG1} ${CMAKE_C_FLAGS}")
+		if (l_btype)
+			string (APPEND l_cflags " ${CMAKE_C_FLAGS_${l_btype}}")
+		endif()
+		if (CMAKE_C_COMPILER_TARGET AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+			string (APPEND l_cflags " --target=${CMAKE_C_COMPILER_TARGET}")
+		endif()
+		if (CMAKE_SYSROOT)
+			string (APPEND l_cflags " --sysroot=${CMAKE_SYSROOT}")
+		endif()
+		string (STRIP "${l_cflags}" l_cflags)
+
 		add_test (NAME scan_fao_types COMMAND ${CMAKE_COMMAND}
-			-DCC=${CMAKE_C_COMPILER} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_scan_fao_types.c
+			-DCC=${CMAKE_C_COMPILER} "-DCFLAGS=${l_cflags}" -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_scan_fao_types.c
 			-DINC=${CMAKE_CURRENT_SOURCE_DIR}
 			-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_compile_fail.cmake)
 
 		# 1.9.2: $MIN/$MAX/$RANGE take integers of up to 64 bits only; C++ too where a C++ compiler is found
+		# The same C flags as above; C is the only language of the project, so for C++ only what CMAKE_CXX_FLAGS
+		# (and CMAKE_CXX_FLAGS_<build type>) give on the command line: a 32-bit build must give -m32 in
+		# CMAKE_CXX_FLAGS too (the x86-32 job does), or it checks C++ in the host's mode
 		find_program (STARLET_CXX NAMES c++ g++ clang++)
+		set (l_cxxflags "${CMAKE_CXX_FLAGS}")
+		if (l_btype)
+			string (APPEND l_cxxflags " ${CMAKE_CXX_FLAGS_${l_btype}}")
+		endif()
+		string (STRIP "${l_cxxflags}" l_cxxflags)
 		add_test (NAME minmax_types COMMAND ${CMAKE_COMMAND}
-			-DCC=${CMAKE_C_COMPILER} -DCXX=${STARLET_CXX} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_minmax_types.c
+			-DCC=${CMAKE_C_COMPILER} "-DCFLAGS=${l_cflags}" -DCXX=${STARLET_CXX} "-DCXXFLAGS=${l_cxxflags}" -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_minmax_types.c
 			-DINC=${CMAKE_CURRENT_SOURCE_DIR}
 			-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_minmax_types.cmake)
 	endif()

@@ -113,6 +113,10 @@
 **				a win32-thread toolchain does not link it, and it makes a program need libwinpthread-1.dll);
 **				QUEUE_INITIALIZER initializes the SRWLOCK of a queue on Windows (SRWLOCK_INIT); __util$fill copies
 **				in plain int bounds (GCC 14 on mips64el saw a memcpy() of up to SIZE_MAX).
+**	 3-DEC-2026	RRL	1.9.6: every Windows test is _WIN32, not WIN32.  __util$lockspin() chose its branch by WIN32
+**				and __util$unlockspin() and __QUEUE by _WIN32: a build without WIN32 defined (clang-cl without
+**				/DWIN32; MSVC did not compile that branch; MinGW-w64's <windows.h> defines it) took the GNU exchange on an SRWLOCK and
+**				released it by ReleaseSRWLockExclusive() (TheWorks 49-61).
 **
 */
 
@@ -147,7 +151,7 @@ extern "C" {
 
 
 
-#ifndef	WIN32
+#ifndef	_WIN32
 	#include	<pthread.h>
 	#include	<unistd.h>
 #endif
@@ -156,7 +160,7 @@ extern "C" {
 #define	CRLFCRLF	"\r\n\r\n"
 #define	CRLF		"\r\n"
 
-#ifdef		WIN32
+#ifdef		_WIN32
 	#define likely(x)       (x)
 	#define unlikely(x)     (x)
 #else
@@ -178,7 +182,7 @@ extern "C" {
 
 
 
-#ifndef	WIN32
+#ifndef	_WIN32
 
 	#ifndef	_GNU_SOURCE
 		#define	_GNU_SOURCE	1
@@ -219,7 +223,7 @@ __uint64_t	l_tid = 0;
 }
 
 #endif	/* #if !defined(ANDROID) && !defined(Q_OS_LINUX) */
-#endif	/* #ifndef	WIN32 */
+#endif	/* #ifndef	_WIN32 */
 
 #endif
 
@@ -323,7 +327,7 @@ time_t	now;
 	if ( !__src )
 		time(&now);
 
-#ifdef	WIN32
+#ifdef	_WIN32
 	localtime_s(__dst, __src ? __src : &now);
 #else
 	localtime_r(__src ? __src : &now, __dst);
@@ -335,7 +339,7 @@ time_t	now;
 
 
 #ifndef	__PATH_SEPARATOR
-	#ifndef	WIN32
+	#ifndef	_WIN32
 		#define	__PATH_SEPARATOR	'/'
 	#else
 		#define	__PATH_SEPARATOR	'\\'
@@ -344,7 +348,7 @@ time_t	now;
 
 
 #ifndef	__PATH_SEPARATOR_S
-	#ifndef	WIN32
+	#ifndef	_WIN32
 		#define	__PATH_SEPARATOR_S	"/"
 	#else
 		#define	__PATH_SEPARATOR_S	"\\"
@@ -666,7 +670,7 @@ inline	static int __util$lockspin (void volatile * lock)
 unsigned i = 0xffffffffU;
 
 
-#ifdef	WIN32
+#ifdef	_WIN32
 int	status = 0;
 
 	for ( ; i && !(status = TryAcquireSRWLockExclusive((SRWLOCK *) lock)); i--);
@@ -1800,11 +1804,11 @@ int	status;
 
 	if ( (status = ($ASCLEN(s1) - $ASCLEN(s2))) )
 		return	status;
-#ifdef WIN32
+#ifdef _WIN32
 	return	_stricmp($ASCPTR(s1), $ASCPTR(s2));
 #else
 	return	strncasecmp($ASCPTR(s1), $ASCPTR(s2), $ASCLEN(s1) );
-#endif // WIN32
+#endif // _WIN32
 
 }
 
@@ -2388,7 +2392,7 @@ int	l_ambig = 0;
 			continue;
 
 		if ( (a_flags & UTIL$K_LOOKUP_NCASE) ?
-#ifdef	WIN32
+#ifdef	_WIN32
 			_strnicmp
 #else
 			strncasecmp
@@ -2722,7 +2726,7 @@ int	outlen = 0;
 #define	$SYM_REC_EOL	{0, 0, NULL}
 
 
-#ifndef	WIN32
+#ifndef	_WIN32
 // #pragma GCC diagnostic pop
 #endif
 

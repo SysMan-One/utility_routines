@@ -1,6 +1,6 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-34ECO11"
-#define	__REV__		"1.34.11"
+#define	__IDENT__	"V.01-34ECO12"
+#define	__REV__		"1.34.12"
 
 
 /*
@@ -135,6 +135,8 @@
 **	 1-DEC-2026	RRL	V.01-34ECO11 : 1.9.5: __util$strstr() checks its arguments before s2 + 1 (pointer arithmetic on
 **				a NULL s2 was undefined behaviour; the results are the same).  __util$out() does not clear its
 **				1 KB stack buffer on every call.  tests/test_strings.c.
+**	 3-DEC-2026	RRL	V.01-34ECO12 : 1.9.6: the Windows code is chosen by _WIN32, not WIN32 (the pragmas,
+**				localtime_s, the operator messages, ftruncate), as in utility_routines.h (TheWorks 49-61).
 */
 
 
@@ -215,7 +217,7 @@
 #include	"starlet.h"					/* FAO service for the _FAO message variants	*/
 
 
-#ifndef	WIN32
+#ifndef	_WIN32
 	#pragma	GCC diagnostic push
 
 	#pragma GCC diagnostic ignored  "-Wformat"
@@ -559,7 +561,7 @@ static UTIL$TLS unsigned s_tid;
 		{
 		struct tm l_tm;
 
-#ifdef	WIN32
+#ifdef	_WIN32
 		localtime_s (&l_tm, (time_t *) &l_now);
 #else
 		localtime_r ((time_t *) &l_now, &l_tm);
@@ -1025,7 +1027,7 @@ unsigned olen, l_sev = s_util$sev (sev), l_opcom = sev & STS$M_SYSLOG;
 	#endif
 
 
-#ifndef	WIN32
+#ifndef	_WIN32
 	if ( l_opcom )						/* As __util$log() does in the release build	*/
 		{
 		va_start (arglist, __line);
@@ -1130,7 +1132,7 @@ fao_prm_t	l_prm [16];
 		__android_log_print(ANDROID_LOG_VERBOSE, a_mod, "%.*s", l_olen, l_out);
 	#endif
 
-#ifndef	WIN32
+#ifndef	_WIN32
 	if ( l_opcom )		/* The body is formatted already - reuse it	*/
 		syslog((l_isev & 1) ? LOG_INFO : LOG_ERR, "%.*s", (int) l_bodylen, l_body);
 #else
@@ -2281,7 +2283,7 @@ unsigned olen, l_sev = s_util$sev (sev), opcom = sev & STS$M_SYSLOG;
 	#endif
 
 
-#ifndef	WIN32
+#ifndef	_WIN32
 	if ( opcom )
 		{
 		va_start (arglist, fmt);
@@ -2376,7 +2378,7 @@ fao_prm_t	l_prm [16];
 		__android_log_print(ANDROID_LOG_VERBOSE, a_fac, "%.*s", l_olen, l_out);
 	#endif
 
-#ifndef	WIN32
+#ifndef	_WIN32
 	if ( l_opcom )		/* The body is formatted already - reuse it	*/
 		syslog((l_isev & 1) ? LOG_INFO : LOG_ERR, "%.*s", (int) l_bodylen, l_body);
 #else
@@ -2640,7 +2642,7 @@ int	status;
 	if ( 0 > (status = lseek(g_logoutput, 0L, SEEK_SET)) )
 		$LOG(STS$K_ERROR, "fseek() -> %d", errno);
 
-#ifndef	WIN32
+#ifndef	_WIN32
 	if ( 0  > (ftruncate(g_logoutput, status )) )
 		$LOG(STS$K_ERROR, "ftruncate(%d, %d) -> %d", g_logoutput, status, errno);
 #endif
@@ -2838,7 +2840,7 @@ const unsigned char	*l_s = (const unsigned char *) a_str, *l_p = (const unsigned
 
 
 
-#ifndef	WIN32
+#ifndef	_WIN32
 #pragma GCC diagnostic pop
 #endif
 

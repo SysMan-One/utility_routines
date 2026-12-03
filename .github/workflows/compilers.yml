@@ -85,7 +85,7 @@ jobs:
 
       - name: Build and test (CMake / CTest, -m32)
         run: |
-          cmake -B build -DCMAKE_C_FLAGS="-m32 -Wall -Wextra -Werror"
+          cmake -B build -DCMAKE_C_FLAGS="-m32 -Wall -Wextra -Werror" -DCMAKE_CXX_FLAGS="-m32"
           cmake --build build -j
           file build/test_crc32
           ctest --test-dir build --output-on-failure

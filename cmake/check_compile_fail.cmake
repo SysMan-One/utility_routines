@@ -1,8 +1,14 @@
 #
 #	The compile-time check of the scanner's typed destination wrappers (ctest scan_fao_types).
 #
-#	cmake -DCC=<compiler> -DSRC=tests/test_scan_fao_types.c -DINC=<source dir> -P check_compile_fail.cmake
+#	cmake -DCC=<compiler> [-DCFLAGS="<flags>"] -DSRC=tests/test_scan_fao_types.c -DINC=<source dir>
+#		-P check_compile_fail.cmake
 #
+#	CFLAGS: the build's C flags (CMAKE_C_FLAGS and those of the build type, ...) as one string; they go first
+#	on every compile below, so the check runs in the build's mode (-m32: the 32-bit wrappers), and a mode that
+#	does not compile here fails step 1 instead of passing step 2.  The options of the check come after them:
+#	-Wno-error drops a -Werror of the build (an unused variable of a wrong case is no verdict), the
+#	-Werror=incompatible-pointer-types after it still holds.
 #	1. SRC with the right pointer types must compile - so step 2 cannot pass on a broken include.
 #	2. SRC with -DSCAN_WRONG_TYPE (one wrong pointer type per wrapper kind) must NOT compile, and the
 #	   diagnostic must be about the pointer type, not some other error.
@@ -13,7 +19,11 @@
 #
 cmake_minimum_required(VERSION 3.10)
 
-set (FLAGS -std=gnu11 -fsyntax-only -Werror=incompatible-pointer-types -I${INC})
+separate_arguments (UFLAGS NATIVE_COMMAND "${CFLAGS}")
+string (REPLACE ";" " " l_shown "${UFLAGS}")
+message (STATUS "Compiler: ${CC}, the build's flags: ${l_shown}")
+
+set (FLAGS ${UFLAGS} -Wno-error -std=gnu11 -fsyntax-only -Werror=incompatible-pointer-types -I${INC})
 
 execute_process (COMMAND ${CC} ${FLAGS} ${SRC}
 	RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
@@ -53,7 +63,7 @@ foreach (pair ${PROG_KINDS})
 endforeach()
 
 # The same capacity check without _Static_assert (C99: the enumerator divided by zero of SCAN_PROG_CHECK)
-execute_process (COMMAND ${CC} -std=gnu99 -fsyntax-only -I${INC} -DSCAN_WRONG_TYPE=1 -DSCAN_KIND_CAPBIG=1 ${SRC}
+execute_process (COMMAND ${CC} ${UFLAGS} -Wno-error -std=gnu99 -fsyntax-only -I${INC} -DSCAN_WRONG_TYPE=1 -DSCAN_KIND_CAPBIG=1 ${SRC}
 	RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
 if (rc EQUAL 0 OR NOT err MATCHES "division by zero|not an integer constant|negative|size of array")
 	message (FATAL_ERROR "C99: a capacity of 70000 compiled, or failed otherwise:\n${err}")

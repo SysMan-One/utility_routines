@@ -3,10 +3,10 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.9.5
+    Software Version:   STARLET Version 1.9.6
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
-    Date:               1-DEC-2026
+    Date:               3-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -50,6 +50,19 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.9.6
+
+Version 1.9.6 corrects the build; no interface or result is changed:
+
+- the Windows code is chosen by `_WIN32` everywhere. `__util$lockspin` tested `WIN32`, and
+  `__util$unlockspin` and the queue header `_WIN32`: in a build where only `_WIN32` is defined
+  (clang-cl without `/DWIN32`; MSVC did not compile that branch) the lock was taken with the GNU
+  exchange and released with `ReleaseSRWLockExclusive()`. MinGW-w64 defines `WIN32` in `<windows.h>`, so its builds were not
+  affected;
+- the compile checks `scan_fao_types` and `minmax_types` are given the C flags of the build (and
+  the C++ flags, for the C++ half of `minmax_types`): in a build with `-m32` in `CMAKE_C_FLAGS`
+  they compiled in 64-bit mode and did not check the 32-bit wrappers.
 
 ## Changes in Version 1.9.5
 
