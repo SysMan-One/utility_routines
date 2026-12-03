@@ -791,8 +791,8 @@ Things worth knowing:
   few milliseconds, so the last digit is not a measurement.
 * **The date and time are local time**, from `localtime_r`. (The FAO directives `!%D` and `!%T` print
   UTC. Chapter 5 and Chapter 10 explain.)
-* **The thread number** is the kernel's, obtained once per thread. After a `fork()` the child
-  inherits the cached number; if the child cares, it should re-exec or reset it.
+* **The thread number** is the kernel's, obtained once per thread. The child of a `fork()`
+  shows its own number (since 1.9.7: the cached one is dropped in the child through `pthread_atfork()`).
 * **A record has an upper limit of 2047 octets** (and the newline). Longer ones are truncated inside the buffer;
   `test_log_overflow` checks that the terminating newline always lands inside it.
 * **One `write()` per record.** The buffer is built, then written whole. Two threads do not interleave
@@ -2724,8 +2724,6 @@ was meant to be; the rest are corners. Nothing is hidden by this manual.
 * A switch (`OPTS$K_OPT`) can only be turned on from the command line, and the library cannot tell a
   program that an option is mandatory. The `ASC` that holds a text value is cut at 254 octets.
 * The `[module\routine:line]` part of a log record appears only in a unit compiled without `NDEBUG`.
-  After a `fork()` the child still carries the thread number of its parent in the log prefix, until
-  it execs.
 * `$LOG_FAO` and `$PUTMSG_FAO` take at most sixteen parameters, and the body of a record is cut at
   2047 octets.
 * The library has no message vectors, no condition handlers, no `LIB$GET_INPUT`, no CLD compiler,

@@ -8,7 +8,8 @@
 **	the [FAO ...] marker of a bad control string; the syslog call for a flagged
 **	record (syslog() is replaced by a recorder); the "[mod\func:line]" location; __util$faohex()
 **	with a NULL length; __util$inimsg() statuses, also with many threads; __util$syslog() with
-**	no host (quiet success, no socket) and with one (socket created once for any threads).
+**	no host (quiet success, no socket) and with one (socket created once for any threads); the
+**	thread id of the prefix in the child of a fork() is the child's own (1.9.7, TheWorks 49-67).
 **
 **  AUTHOR:  StarLet Squad and Ruslan R. Laishev (AKA: BadAss SysMan)
 **
@@ -42,6 +43,10 @@ int main (void)
 #include <syslog.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
+#ifndef	__APPLE__
+#include <sys/syscall.h>
+#endif
 #include <netinet/in.h>
 #include "test_harness.h"
 #include "utility_routines.h"
@@ -625,6 +630,69 @@ off_t	l_end;
 	close(l_rx);
 }
 
+/* ---------------------------------------------------------------------------------------------
+** The thread id of the prefix after a fork(): the parent has logged (its id is cached), the child
+** logs once - its record must carry the child's own id, which the child tells through a pipe
+** (gettid() on Linux, pthread_threadid_np() on Darwin, as the prefix takes them)
+*/
+static unsigned s_owntid (void)
+{
+#ifdef	__APPLE__
+__uint64_t	l_tid64 = 0;
+
+	pthread_threadid_np(NULL, &l_tid64);
+	return	(unsigned) l_tid64;
+#else
+	return	(unsigned) syscall(SYS_gettid);
+#endif
+}
+
+static void s_forktid (void)
+{
+pid_t	l_pid;
+int	l_st = 0, l_pipe [2];
+unsigned l_tid = 0, l_child = 0, l_parent = s_owntid();
+const char *l_rec;
+
+	s_logreset();
+	$LOG_FAO(STS$K_INFO, "FORKPARENT !UL", l_parent);
+
+	if ( pipe(l_pipe) || (0 > (l_pid = fork())) )
+		{
+		CHECK( 0, "pipe() or fork() failed");
+		return;
+		}
+
+	if ( !l_pid )
+		{
+		l_child = s_owntid();
+		$LOG_FAO(STS$K_INFO, "FORKCHILD");
+		_exit( (sizeof(l_child) == write(l_pipe[1], &l_child, sizeof(l_child))) ? 0 : 1 );
+		}
+
+	close(l_pipe[1]);
+	if ( sizeof(l_child) != read(l_pipe[0], &l_child, sizeof(l_child)) )
+		l_child = 0;
+	close(l_pipe[0]);
+	waitpid(l_pid, &l_st, 0);
+	l_rec = strstr(s_logtext(), "FORKCHILD");
+
+	/* Back from the marker to the start of its line: "DD-MM-YYYY HH:MM:SS.msc TTTTTT ..." */
+	if ( l_rec )
+		{
+		const char *l_bol = l_rec, *l_txt = s_logtext();
+
+		while ( (l_bol > l_txt) && (l_bol[-1] != '\n') )
+			l_bol--;
+		if ( 1 != sscanf(l_bol, "%*s %*s %u", &l_tid) )
+			l_tid = 0;
+		}
+
+	CHECK( l_rec && WIFEXITED(l_st), "the child of a fork() logged a record");
+	CHECK( l_child && (l_child != l_parent) && (l_tid == l_child), "the record of the child carries its own thread id %u (parent %u, got %u)",
+		l_child, l_parent, l_tid);
+}
+
 int main (void)
 {
 	printf("== logging odds and ends regression ==\n");
@@ -643,6 +711,7 @@ int main (void)
 	s_location();
 	s_faohex();
 	s_inimsg();
+	s_forktid();
 
 	close(s_logfd);
 	unlink(s_logname);

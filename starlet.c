@@ -18,6 +18,10 @@
 **
 **  MODIFICATION HISTORY:
 **
+**	X.01-17ECO02	03-DEC-2026	RRL
+**		s_hexdig, s_dig2 and s_fao$hexlc have room for the NUL of their literals: GCC 15 and later
+**		(-Wextra: -Wunterminated-string-initialization) rejected them under -Werror (MSYS2 CI, StarLet 1.9.7, TheWorks 49-69).
+**
 **	X.01-17ECO01	28-NOV-2026	RRL
 **		!AS, !AZ, !AC, !AD/!AF turn the 64-bit parameter into a pointer through uintptr_t: no
 **		-Wint-to-pointer-cast on a 32-bit target (TheWorks 48-92).  s_fao$put_num() negates a signed
@@ -86,8 +90,8 @@
 */
 
 #define	__MODULE__	"STARLET"
-#define	__IDENT__	"X.01-17ECO01"
-#define	__REV__		"1.17.1"
+#define	__IDENT__	"X.01-17ECO02"
+#define	__REV__		"1.17.2"
 
 #include	<stdarg.h>
 #include	<stdint.h>
@@ -134,12 +138,12 @@
 #define	$FAO_ISDIGIT(c)	( ((unsigned char)((c) - '0')) < 10u )
 #define	$FAO_ISPRINT(c)	( ((unsigned char)((c) - 0x20)) < 0x5Fu )
 
-static	const char	s_hexdig [16]	= "0123456789ABCDEF";
+static	const char	s_hexdig [16 + 1]	= "0123456789ABCDEF";	/* + 1: room for the NUL of the literal (GCC 15 -Wunterminated-string-initialization)	*/
 
 /*
 **  Two-digit decimal lookup: s_dig2[2*i], s_dig2[2*i+1] = tens, units.
 */
-static	const char	s_dig2 [200]	=
+static	const char	s_dig2 [200 + 1]	=		/* + 1: the NUL of the literal, as above	*/
 	"00010203040506070809" "10111213141516171819"
 	"20212223242526272829" "30313233343536373839"
 	"40414243444546474849" "50515253545556575859"
@@ -631,7 +635,7 @@ const char *l_ptr = a_ctl;
 }
 
 
-static const char s_fao$hexlc[16] = "0123456789abcdef";
+static const char s_fao$hexlc[16 + 1] = "0123456789abcdef";		/* + 1: the NUL of the literal, as s_hexdig	*/
 
 
 /*

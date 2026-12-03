@@ -282,13 +282,21 @@
 #					scan_fao_types and minmax_types are given the build's C flags (and C++
 #					flags for minmax_types): in the -m32 job they compiled in 64-bit mode
 #					(TheWorks 48-96).
+#		 3-DEC-2026	RRL	VERSION -> 1.9.7. The child of a fork() logs its own thread id (utility_routines.c
+#					V.01-34ECO13, pthread_atfork(); TheWorks 49-67).  The Compilers workflow (TheWorks 49-69):
+#					s_hexdig, s_dig2, s_fao$hexlc (starlet.c X.01-17ECO02) and spaces[] have room for the NUL of
+#					their literals (GCC 15 -Wunterminated-string-initialization, MSYS2); test_readconfig wraps
+#					fopen64() too (32-bit targets with _FILE_OFFSET_BITS=64: the armhf, mips and mipsel jobs of
+#					the CI, Ubuntu 24.04 compilers);
+#					queue_mt_tsan is not built in a cross build (ThreadSanitizer cannot set up its address space
+#					under qemu-user: ppc64el); the macOS job runs on macos-15 (macos-14 is retired).
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.9.6 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.9.7 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.
@@ -428,13 +436,14 @@ if (BUILD_TESTING)
 	# test (GNU ld/lld --wrap), which hands it a stream that fails with EIO.  Linux (glibc, musl: fopencookie)
 	if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 		target_compile_definitions (test_readconfig PRIVATE __TEST_FOPEN_WRAP__)
-		target_link_libraries (test_readconfig "-Wl,--wrap=fopen")
+		target_link_libraries (test_readconfig "-Wl,--wrap=fopen,--wrap=fopen64")	# fopen64: 32-bit with _FILE_OFFSET_BITS=64 (1.9.7)
 	endif()
 
 	# 1.9.2: queue_mt once more under ThreadSanitizer, which must report nothing (any report fails the test).  Only where a
-	# program built with -fsanitize=thread runs here, and not in a build that is sanitized already (one runtime only)
+	# program built with -fsanitize=thread runs here, not in a cross build (TSan under qemu-user
+	# fails to set up its memory: ppc64el, 1.9.7), and not in a build that is sanitized already (one runtime only)
 	string (TOUPPER "${CMAKE_BUILD_TYPE}" l_btype)
-	if (NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
+	if (NOT WIN32 AND NOT CMAKE_CROSSCOMPILING AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
 		AND NOT " ${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${l_btype}} ${CMAKE_EXE_LINKER_FLAGS} " MATCHES "-fsanitize")
 		include (CheckCSourceRuns)
 		set (CMAKE_REQUIRED_FLAGS "-fsanitize=thread")

@@ -1,12 +1,12 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-34ECO12"
-#define	__REV__		"1.34.12"
+#define	__IDENT__	"V.01-34ECO13"
+#define	__REV__		"1.34.13"
 
 
 /*
 **  Abstract: General purpose and utility routines - logging ($LOG, $LOG_FAO, $PUTMSG_FAO and the message catalogue), option/configuration
 **	parsing, SYSLOG, log rotation, queue and string helpers, CRC-32, base64, pattern matching.  Routines of the module are listed in utility_routines.h.
-**	Thread-safety: the log-record prefix caches the time and the thread id per thread; after fork() the child inherits the cached tid (see s_util$prefix()).
+**	Thread-safety: the log-record prefix caches the time and the thread id per thread; a fork() child fetches its own tid again (see s_util$prefix()).
 **
 **  Author: StarLet Squad and Ruslan R. Laishev (AKA: BadAss SysMan)
 **
@@ -137,6 +137,10 @@
 **				1 KB stack buffer on every call.  tests/test_strings.c.
 **	 3-DEC-2026	RRL	V.01-34ECO12 : 1.9.6: the Windows code is chosen by _WIN32, not WIN32 (the pragmas,
 **				localtime_s, the operator messages, ftruncate), as in utility_routines.h (TheWorks 49-61).
+**	 3-DEC-2026	RRL	V.01-34ECO13 : 1.9.7: the child of a fork() puts its own thread id into the log prefix: the first record of
+**				a process registers s_util$tid_reset() with pthread_atfork(), which clears the cached id in the child
+**				(TheWorks 49-67: a BATCH job child logged batchd's pid).  spaces[] of __util$trace() has room for the NUL of
+**				its literal (GCC 15 -Wunterminated-string-initialization, MSYS2 CI; TheWorks 49-69).
 */
 
 
@@ -524,8 +528,10 @@ static const char s_defmsgfao[] = {"%%NONAME-%c-NOMSG, Message number: %08X [fac
 **	Per-thread caches of the current second's text and of the thread id.
 **
 **  SIDE EFFECTS:
-**	NB: after a fork() the child inherits the cached thread id; a process which forks after its
-**	first log record and cares about the tid column should reset it via pthread_atfork() or re-exec.
+**	The first record of a process registers s_util$tid_reset() with pthread_atfork(): the child of a
+**	fork() fetches its own thread id again (before 1.9.7 it kept the parent's in its records).
+**	The first record of a process must not be written from inside a pthread_atfork() handler of
+**	another library: pthread_atfork() is called then, and glibc holds its handler lock during a fork().
 **
 **  COMPLETION STATUS:
 **	Length of the prefix written to <a_out>, octets.
@@ -543,6 +549,19 @@ static const char s_defmsgfao[] = {"%%NONAME-%c-NOMSG, Message number: %08X [fac
 #define	UTIL$TLS	__thread
 #endif
 
+static UTIL$TLS unsigned s_util$tid;		/* The thread id of the log prefix, 0 - not fetched yet	*/
+
+#ifndef	_WIN32
+/*
+ * The child of a fork() is one thread, a copy of the forking one with its cached id: forget it there, the next record fetches
+ * the child's own id.  Registered once per process by s_util$prefix(); the child inherits the registration.
+ */
+static void	s_util$tid_reset (void)
+{
+	s_util$tid = 0;
+}
+#endif
+
 static	int	s_util$prefix (
 		char	*a_out
 		)
@@ -553,7 +572,6 @@ int	l_n, l_k, l_pad;
 char	l_tmp [16];
 static UTIL$TLS time_t	s_sec = (time_t) -1;
 static UTIL$TLS char	s_datim [20];		/* "DD-MM-YYYY HH:MM:SS."	*/
-static UTIL$TLS unsigned s_tid;
 
 	s___time (&l_now);
 
@@ -612,16 +630,38 @@ static UTIL$TLS unsigned s_tid;
 	a_out[l_n++] = ' ';
 
 	/* The thread id, right-aligned to six columns as "%6d " did - fetched once per thread */
-	if ( !s_tid )
+	if ( !s_util$tid )
+		{
 #ifdef	_WIN32
-		s_tid = (unsigned) gettid ();
-#elif	defined(__APPLE__) || defined(__OSX__)
-		s_tid = (unsigned) __gettid ();			/* pthread_threadid_np() (utility_routines.h): syscall() is deprecated on Darwin */
+		s_util$tid = (unsigned) gettid ();
 #else
-		s_tid = (unsigned) syscall (SYS_gettid);	/* glibc, musl and Bionic alike: __gettid() is hidden under ANDROID */
-#endif
+		static long s_atfork;			/* 0 - not registered, 1 - being registered, 2 - s_util$tid_reset() is registered	*/
+		long	l_af;
 
-	l_val = s_tid;
+		/* Once per process: the first thread registers, another one waits until it is done - a thread which forked
+		** while the registration was not finished would leave its child with the cached id.  A failed registration
+		** (ENOMEM) is tried again by the next thread.
+		*/
+		while ( 2 != (l_af = UTIL$ATOMIC_LOAD(&s_atfork)) )
+			{
+			if ( !l_af && UTIL$ATOMIC_CAS(&s_atfork, 0, 1) )
+				{
+				UTIL$ATOMIC_STORE(&s_atfork, pthread_atfork (NULL, NULL, s_util$tid_reset) ? 0 : 2);
+				break;
+				}
+
+			UTIL$ATOMIC_YIELD();
+			}
+
+#if	defined(__APPLE__) || defined(__OSX__)
+		s_util$tid = (unsigned) __gettid ();		/* pthread_threadid_np() (utility_routines.h): syscall() is deprecated on Darwin */
+#else
+		s_util$tid = (unsigned) syscall (SYS_gettid);	/* glibc, musl and Bionic alike: __gettid() is hidden under ANDROID */
+#endif
+#endif
+		}
+
+	l_val = s_util$tid;
 	l_k = 0;
 	do	{
 		l_tmp[l_k++] = (char) ('0' + l_val % 10);
@@ -2159,7 +2199,7 @@ unsigned l_j;
 **	NONE.
 **--
 */
-static const	char spaces[64] = {"                                                                "};
+static const	char spaces[64 + 1] = {"                                                                "};	/* + 1: the NUL of the literal (GCC 15 -Wunterminated-string-initialization)	*/
 
 void	__util$trace	(
 			int	cond,

@@ -3,7 +3,7 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.9.6
+    Software Version:   STARLET Version 1.9.7
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
     Date:               3-DEC-2026
@@ -50,6 +50,22 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.9.7
+
+Version 1.9.7 corrects the log prefix of a forked child and the build on more compilers; no interface
+is changed:
+
+- the child of a `fork()` puts its own thread number into the prefix of its log records. The number is
+  fetched once per thread and was kept in the child, so a child's records carried the number of the
+  thread of the parent that forked it; the first record of a process now registers a handler with
+  `pthread_atfork()` that drops the number in the child;
+- four constant tables have room for the terminating NUL of the strings that fill them: GCC 15
+  (`-Wunterminated-string-initialization`, in `-Wextra`) and Clang refused them under `-Werror`;
+- the test `readconfig` wraps `fopen64()` too: on a 32-bit target where `_FILE_OFFSET_BITS=64` is the
+  default (the Ubuntu 24.04 compilers of the armhf, mips and mipsel jobs of the CI) the library calls that one, and the test failed;
+- the ThreadSanitizer run of `queue_mt` is not built in a cross build: under qemu-user the sanitizer
+  cannot set up its memory.
 
 ## Changes in Version 1.9.6
 
@@ -1056,8 +1072,8 @@ The date and time are local. *fff* is the fraction of the second in true millise
 on every platform (in 1.6.11 it was the nanoseconds divided by 2^20 and ran from 000 to 953). The
 time is taken from the coarse clock of the system (`CLOCK_REALTIME_COARSE` on Linux), whose resolution is a few
 milliseconds. *TTTTTT* is the number of the thread (`gettid()` on Linux), right-aligned to six
-columns; it is fetched once for each thread. After a `fork()` the child still shows the number of
-the parent.
+columns; it is fetched once for each thread, and once more in the child of a `fork()` (before 1.9.7 the
+child showed the number of the parent).
 
 The routines then add, in this order, the place of the call (debug forms only), the
 envelope `%FACILITY-S:` and the text:

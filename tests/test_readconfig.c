@@ -25,6 +25,9 @@
 **	29-NOV-2026	RRL	Initial version (TheWorks todo of 29-NOV-2026: __util$readconfig() took a read
 **				error for the end of the file).
 **
+**	03-DEC-2026	RRL	1.9.7 : fopen64() wrapped too: on a 32-bit target with _FILE_OFFSET_BITS=64 (the armhf, mips and mipsel
+**				jobs of the CI, Ubuntu 24.04 compilers) the library calls it, and the I/O fault cases failed there (TheWorks 49-69).
+**
 **  MODULE:  test_readconfig.c
 **--
 */
@@ -150,6 +153,16 @@ FILE	*l_f;
 	return	l_f;
 }
 
+/* A 32-bit target with a 64-bit off_t (_FILE_OFFSET_BITS=64: the default of Ubuntu 24.04's armhf and MIPS compilers, the
+** 64-bit time_t transition) has fopen() renamed to fopen64() by <stdio.h>: the library calls that one, and it is wrapped too
+** (-Wl,--wrap=fopen64).  The real open is the same __real_fopen(): the test's files are small.
+*/
+FILE	*__wrap_fopen64 (const char *a_path, const char *a_mode);
+FILE	*__wrap_fopen64 (const char *a_path, const char *a_mode)
+{
+	return	__wrap_fopen(a_path, a_mode);
+}
+
 static void s_eio (void)
 {
 static const char	l_text [] = "-nserver=11\n-trace\n-port=4021\n-logfile=abc";
@@ -166,7 +179,7 @@ int	l_sts;
 
 	if ( !s_wrapped )
 		{
-		CHECK( 0, "the fopen() of the library did not come to the wrapper (-Wl,--wrap=fopen): the I/O fault cases can not run");
+		CHECK( 0, "the fopen() of the library did not come to the wrapper (-Wl,--wrap=fopen,--wrap=fopen64): the I/O fault cases can not run");
 		s_armpath = NULL;
 		return;
 		}
