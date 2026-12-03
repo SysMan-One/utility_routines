@@ -264,7 +264,7 @@ int	l_i, l_len, l_bad = 0;
 
 static void s_mask2sym (void)
 {
-static const SYM_REC	l_tbl [] = {
+const SYM_REC	l_tbl [] = {		/* automatic, not static: SYM_REC is packed, and the Darwin arm64 linker refuses a static pointer that is not 8-aligned	*/
 		{ 1, 2, "AA" }, { 2, 2, "BB" }, { 4, 2, "CC" }, { 8, 5, "DDDDD" }, { 0, 0, NULL },
 	};
 char	*l_out;

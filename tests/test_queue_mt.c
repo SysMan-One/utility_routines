@@ -29,6 +29,8 @@
 **
 **  CREATION DATE:  30-NOV-2026
 **
+**	03-DEC-2026	RRL	1.9.8 : the Darwin stand-in of pthread_barrier_*() from test_barrier.h (macOS CI).
+**
 **  MODULE:  test_queue_mt.c
 **--
 */
@@ -40,6 +42,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include "test_harness.h"
+#include "test_barrier.h"			/* Darwin: no pthread_barrier_*() of its own	*/
 #include "utility_routines.h"
 
 #define	NTHREAD	4

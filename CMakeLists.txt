@@ -290,13 +290,20 @@
 #					the CI, Ubuntu 24.04 compilers);
 #					queue_mt_tsan is not built in a cross build (ThreadSanitizer cannot set up its address space
 #					under qemu-user: ppc64el); the macOS job runs on macos-15 (macos-14 is retired).
+#		 3-DEC-2026	RRL	VERSION -> 1.9.8, the tests only (the library is the same as 1.9.7): the macOS
+#					job - test_queue_mt gets the Darwin stand-in of pthread_barrier_*() from
+#					tests/test_barrier.h (taken out of test_log_misc.c); test_readconfig fills the
+#					addresses of its packed OPTS table at run time and test_strings' SYM_REC table
+#					is automatic (the Darwin arm64 linker refuses a static pointer that is not
+#					8-aligned); the MSYS2 jobs - test_logrotate's Windows helper is s_mkdtemp()
+#					(newer mingw-w64 declares its own mkdtemp(): MSYS2 CI of 3-DEC-2026).
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.9.7 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.9.8 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.

@@ -28,6 +28,9 @@
 **	03-DEC-2026	RRL	1.9.7 : fopen64() wrapped too: on a 32-bit target with _FILE_OFFSET_BITS=64 (the armhf, mips and mipsel
 **				jobs of the CI, Ubuntu 24.04 compilers) the library calls it, and the I/O fault cases failed there (TheWorks 49-69).
 **
+**	03-DEC-2026	RRL	1.9.8 : the OPTS table gets its addresses at run time - its entries are packed, and the Darwin arm64
+**				linker refused the static pointers that were not 8-aligned (macOS CI).
+**
 **  MODULE:  test_readconfig.c
 **--
 */
@@ -63,13 +66,25 @@ static char	s_path [64];
 static int	s_ns, s_trace;
 static unsigned short	s_port;
 static ASC	s_logf;
+/* The addresses go in at run time (s_tblinit()): OPTS is packed (utility_routines.h, pack 1: alignment 1, 276 octets an
+** entry), so .ptr of a static table may be anywhere, and the linker of Darwin arm64 refuses a static pointer that is not
+** 8-aligned ("pointer not aligned in '__MergedGlobals'").
+*/
 static OPTS	s_tbl [] = {
-		OPT("nserver", &s_ns,	0, OPTS$K_INT),
-		OPT("trace", &s_trace,	0, OPTS$K_OPT),
-		OPT("port", &s_port,	0, OPTS$K_PORT),
-		OPT("logfile", &s_logf,	ASC$K_SZ, OPTS$K_STR),
+		OPT("nserver", NULL,	0, OPTS$K_INT),
+		OPT("trace", NULL,	0, OPTS$K_OPT),
+		OPT("port", NULL,	0, OPTS$K_PORT),
+		OPT("logfile", NULL,	ASC$K_SZ, OPTS$K_STR),
 		OPT_END
 	};
+
+static void s_tblinit (void)
+{
+	s_tbl[0].ptr = &s_ns;
+	s_tbl[1].ptr = &s_trace;
+	s_tbl[2].ptr = &s_port;
+	s_tbl[3].ptr = &s_logf;
+}
 
 static void s_logreset (void)
 {
@@ -227,6 +242,7 @@ size_t	l_k;
 int	l_sts;
 
 	printf("== readconfig regression ==\n");
+	s_tblinit();
 
 	if ( 0 > (s_logfd = mkstemp(s_logname)) )
 		{

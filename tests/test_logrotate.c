@@ -12,6 +12,9 @@
 **  MODULE:  test_logrotate.c
 **
 **	22-OCT-2026	RRL	Builds for Windows: mkdtemp() made of _mktemp() + _mkdir().
+**
+**	03-DEC-2026	RRL	1.9.8 : the Windows helper is s_mkdtemp(): newer mingw-w64 (MSYS2 CI of 3-DEC-2026) declares its own
+**				mkdtemp() in <stdlib.h>, and a static one after it did not compile (MSYS2 CI).
 **--
 */
 #define __MODULE__ "LRT$"
@@ -25,8 +28,10 @@
 #ifdef	_WIN32
 #include <io.h>
 #include <direct.h>
-/* No mkdtemp() in the Windows C RTL (mkstemp() is there); the files go under the current directory */
-static char *mkdtemp (char *a_tmpl) { return ( _mktemp(a_tmpl) && !_mkdir(a_tmpl) ) ? a_tmpl : NULL; }
+/* No mkdtemp() in the Windows C RTL (mkstemp() is there), newer mingw-w64 has one of its own:
+** always this one, under its own name; the files go under the current directory */
+static char *s_mkdtemp (char *a_tmpl) { return ( _mktemp(a_tmpl) && !_mkdir(a_tmpl) ) ? a_tmpl : NULL; }
+#define	mkdtemp	s_mkdtemp
 #define	TEST$TMP	""
 #else
 #define	TEST$TMP	"/tmp/"

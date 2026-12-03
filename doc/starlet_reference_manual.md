@@ -3,7 +3,7 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.9.7
+    Software Version:   STARLET Version 1.9.8
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
     Date:               3-DEC-2026
@@ -50,6 +50,14 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.9.8
+
+Version 1.9.8 corrects four regression tests for macOS and MSYS2; the library is that of 1.9.7.
+Note for macOS on arm64: `OPTS`, `SYM_REC`, `EMSG_RECORD` and `EMSG_RECORD_DESC` are packed
+(alignment 1), so a pointer member of a static, initialized table of them may be at an address that
+is not a multiple of 8, and the linker of Darwin refuses such a static address ("pointer not
+aligned") - fill the pointers at run time or use an automatic table.
 
 ## Changes in Version 1.9.7
 
