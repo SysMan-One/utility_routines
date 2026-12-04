@@ -55,7 +55,7 @@ ssize_t		l_n;
 		l_uuid[i] = i + 1;
 	memset(l_big, 0x5A, sizeof(l_big));
 
-	l_fd = open("/dev/null", O_WRONLY);		/* the library logs every refusal: keep the output clean */
+	l_fd = open(TEST$NULL, O_WRONLY);		/* the library logs every refusal: keep the output clean */
 	__util$setlogfd(l_fd);
 
 	/* --- put: overrun attempts, one per type. The area holds the header plus exactly one octet short of the record --- */
@@ -235,7 +235,7 @@ ssize_t		l_n;
 	/* --- dump of a 300-octet value: no overflow, every chunk shown --- */
 	__tlv$put(l_pdu, 512, 10, TAG$K_BBLOCK, l_big, 300);
 	{
-	char	l_name[] = "/tmp/tlvh-XXXXXX";
+	char	l_name[] = TEST$TMP "tlvh-XXXXXX";
 	int	l_lf = mkstemp(l_name);
 
 	__util$setlogfd(l_lf);

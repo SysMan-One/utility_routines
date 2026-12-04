@@ -59,7 +59,7 @@ int main (void)
 	{
 	unsigned	l_r1, l_r2;
 	int		l_saved1 = dup(1), l_saved2 = dup(2);
-	int		l_null_fd = open("/dev/null", O_WRONLY);
+	int		l_null_fd = open(TEST$NULL, O_WRONLY);
 
 	fflush(stdout);						/* flush the header before redirecting	*/
 	fflush(stderr);

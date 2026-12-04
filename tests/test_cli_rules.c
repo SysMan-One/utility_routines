@@ -75,7 +75,7 @@ static int asc_eq (ASC *a_asc, const char *a_str)
 }
 
 static int s_logfd;
-static char s_name[] = "/tmp/clir-XXXXXX";
+static char s_name[] = TEST$TMP "clir-XXXXXX";
 
 static void s_capture_begin (void)
 {
@@ -94,7 +94,7 @@ ssize_t	l_n;
 	a_buf[l_n > 0 ? l_n : 0] = '\0';
 	close(s_logfd);
 	unlink(s_name);
-	strcpy(s_name, "/tmp/clir-XXXXXX");
+	strcpy(s_name, TEST$TMP "clir-XXXXXX");
 	__util$setlogfd(2);
 	return	a_buf;
 }

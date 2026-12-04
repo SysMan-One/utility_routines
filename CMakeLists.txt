@@ -297,13 +297,20 @@
 #					is automatic (the Darwin arm64 linker refuses a static pointer that is not
 #					8-aligned); the MSYS2 jobs - test_logrotate's Windows helper is s_mkdtemp()
 #					(newer mingw-w64 declares its own mkdtemp(): MSYS2 CI of 3-DEC-2026).
+#		 3-DEC-2026	RRL	VERSION -> 1.9.9, the tests only (the library is the same as 1.9.7; TheWorks 49-77):
+#					the MSYS2 jobs - a native Windows program has no /tmp and no /dev/null, so mkstemp()
+#					failed and setlogfd, tlv_hostile and cli_rules captured nothing: their files go under
+#					the current directory (TEST$TMP, TEST$NULL of tests/test_harness.h, also for
+#					test_logrotate and test_log_overflow); the macOS job - the inet_pton() of Darwin takes a
+#					group of 5+ hex digits and an octet with a leading zero ("::ffff:0192.168.1.10"), which
+#					RFC 4291/3986 and glibc refuse: test_scan_fao requires the scanner to refuse such strings.
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.9.8 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.9.9 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.

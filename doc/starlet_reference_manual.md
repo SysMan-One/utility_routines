@@ -3,7 +3,7 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.9.8
+    Software Version:   STARLET Version 1.9.9
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
     Date:               3-DEC-2026
@@ -50,6 +50,14 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.9.9
+
+Version 1.9.9 corrects four regression tests for macOS and MSYS2; the library is that of 1.9.7.
+Note for macOS: its `inet_pton` takes some forms that the RFCs do not allow: a group of more than 4 hex
+digits (`::0ffff:1.2.3.4`, RFC 4291) or an octet with a leading zero (`::ffff:0192.168.1.10`, the
+dec-octet of RFC 3986).
+`!%6` of `$SCAN_FAO` refuses them on every platform, as the `inet_pton` of glibc does.
 
 ## Changes in Version 1.9.8
 
@@ -5121,7 +5129,9 @@ needs the groups 8-4-4-4-12 with `-`.
 address: 1 to 4 hex digits per group, one `::` that stands for one or more zero groups, an optional
 dotted IPv4 address in the last 32 bits (`::ffff:192.168.1.10`). The parser is the scanner's own, not
 `inet_pton`, so it builds on every platform of the library; the regression test checks that it
-accepts what `inet_pton` accepts and gives the same octets. Because the run is greedy, write a port
+accepts what `inet_pton` accepts and gives the same octets. Like glibc, it refuses a group of more than
+4 hex digits and an octet of the IPv4 part with a leading zero (`::ffff:0192.168.1.10`), which the
+`inet_pton` of macOS takes. Because the run is greedy, write a port
 after an IPv6 address in brackets: `[!%6]:!UW`. A bad IPv6 address is `FAO$K_BADFLD` at its start.
 
 ### 3.3.6 Blanks, Line Ends, Word Ends and Comments

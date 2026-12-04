@@ -21,7 +21,7 @@
 
 int main (void)
 {
-	char	l_tmpl[] = "/tmp/setlogfd_XXXXXX";
+	char	l_tmpl[] = TEST$TMP "setlogfd_XXXXXX";
 	char	l_buf[512];
 	int	l_fd;
 	ssize_t	l_n;

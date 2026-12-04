@@ -29,12 +29,9 @@
 #include <io.h>
 #include <direct.h>
 /* No mkdtemp() in the Windows C RTL (mkstemp() is there), newer mingw-w64 has one of its own:
-** always this one, under its own name; the files go under the current directory */
+** always this one, under its own name; the files go under the current directory (TEST$TMP of test_harness.h) */
 static char *s_mkdtemp (char *a_tmpl) { return ( _mktemp(a_tmpl) && !_mkdir(a_tmpl) ) ? a_tmpl : NULL; }
 #define	mkdtemp	s_mkdtemp
-#define	TEST$TMP	""
-#else
-#define	TEST$TMP	"/tmp/"
 #endif
 #include "utility_routines.h"
 

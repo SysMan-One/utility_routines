@@ -375,8 +375,55 @@ uint8_t		b;
 
 #ifndef	_WIN32
 /*
+**  A string that inet_pton() took but that RFC 4291 does not allow: a group of more than 4 hex digits ("0ffff"),
+**  an octet of the dotted quad with a leading zero ("0192", "00"; RFC 3986 dec-octet: a leading zero reads as
+**  octal to inet_aton()), a single ':' after the last group ("1:2:3:4:5:6:7:8:").  glibc refuses all of them,
+**  the inet_pton() of macOS (the older BIND code: a group is checked by its value, not by its digits; an octet
+**  with no leading-zero check) takes the first two - the CI of 3-DEC-2026, 582 strings of 400000.  The
+**  scanner follows RFC 4291 and glibc; on such a string it must refuse.  Called only for a string inet_pton()
+**  accepted, so the rest of it is well-formed.  Returns 1 - a form that only a lax inet_pton() takes.
+*/
+static int t_ip6_lax (const char *a_txt)
+{
+const char	*l_tok = a_txt;
+
+	for ( const char *p = a_txt; ; p++ )
+		{
+		if ( (*p != ':') && (*p != '\0') )
+			continue;
+
+		if ( memchr (l_tok, '.', p - l_tok) )		/* the dotted quad: each octet */
+			{
+			for ( const char *o = l_tok; o < p; )
+				{
+				const char *l_end = memchr (o, '.', p - o);
+
+				if ( !l_end )
+					l_end = p;
+
+				if ( ((l_end - o) > 1) && (*o == '0') )
+					return	1;
+
+				o = l_end + 1;
+				}
+			}
+		else if ( (p - l_tok) > 4 )
+			return	1;
+
+		if ( (*p == ':') && (p > l_tok) && (p[1] == '\0') )
+			return	1;
+
+		if ( *p == '\0' )
+			return	0;
+
+		l_tok = p + 1;
+		}
+}
+
+/*
 **  The IPv6 parser against inet_pton(AF_INET6): random strings over the IPv6 alphabet, and mutations of good
-**  addresses.  Both must accept the same strings and give the same octets.
+**  addresses.  Both must accept the same strings and give the same octets; a string that inet_pton() takes
+**  only for being laxer than RFC 4291 (t_ip6_lax, macOS) the scanner must refuse.
 */
 static void t_ip6_pton (void)
 {
@@ -386,7 +433,7 @@ static const char *s_good [] = { "::", "::1", "1::", "fe80::1", "2001:db8::8:800
 	"1:2:3:4:5:6:7::", "::2:3:4:5:6:7:8", "a:b::c:d", "::0.0.0.0" };
 char		l_txt [64];
 uint8_t		l_a [16], l_b [16];
-unsigned	l_seed = 12345, l_bad = 0, l_good = 0, l_ok;
+unsigned	l_seed = 12345, l_bad = 0, l_good = 0, l_lax = 0, l_ok;
 size_t		l_n, l_pos;
 int		l_s, l_r;
 
@@ -433,18 +480,28 @@ int		l_s, l_r;
 		l_s = __util$scan_faol ("!%6", l_txt, l_n, &l_pos, (fao_prm_t []) { P(l_a) }, 1);
 
 		/* A string with a 'g' is not a run of the IPv6 alphabet: the scanner may stop at it (TRAIL); pton refuses it */
-		l_ok = (l_r == 1) ? ((l_s == STS$K_SUCCESS) && !memcmp (l_a, l_b, 16)) : (l_s != STS$K_SUCCESS);
+		if ( (l_r == 1) && t_ip6_lax (l_txt) )
+			{
+			l_lax++;
+			l_ok = (l_s != STS$K_SUCCESS);
+			}
+		else	{
+			l_ok = (l_r == 1) ? ((l_s == STS$K_SUCCESS) && !memcmp (l_a, l_b, 16)) : (l_s != STS$K_SUCCESS);
 
-		if ( l_r == 1 )
-			l_good++;
+			if ( l_r == 1 )
+				l_good++;
+			}
 
 		if ( !l_ok && (l_bad++ < 10) )
-			CHECK( 0, "!%%6 \"%s\": scanner %s, inet_pton %d", l_txt, t_sts (l_s), l_r);
+			CHECK( 0, "!%%6 \"%s\": scanner %s, inet_pton %d%s", l_txt, t_sts (l_s), l_r, (l_r == 1) && t_ip6_lax (l_txt) ? " (not RFC 4291)" : "");
 		}
 
 	CHECK( !l_bad, "!%%6 and inet_pton() disagree on %u of 400000 strings", l_bad);
 	CHECK( l_good > 10000, "too few good addresses in the mix (%u)", l_good);
-	printf ("    %u good addresses among 400000 strings\n", l_good);
+	printf ("    %u good addresses among 400000 strings", l_good);
+	if ( l_lax )
+		printf (", %u more taken by inet_pton() only for being laxer than RFC 4291 (refused by the scanner)", l_lax);
+	printf ("\n");
 }
 #endif
 
