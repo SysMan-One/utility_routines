@@ -1,6 +1,6 @@
 #define	__MODULE__	"CLI_ROUTINES"
-#define	__IDENT__	"X.00-17ECO03"
-#define	__REV__		"0.17.3"
+#define	__IDENT__	"X.00-17ECO04"
+#define	__REV__		"0.17.4"
 
 /*
 **++
@@ -76,6 +76,12 @@
 **				fails the parse.  __cli$add_item2ctx() returns STS$K_FATAL for no memory (was STS$K_ERROR), as the
 **				context allocation of __cli$parse() and the reference manual say; both messages through $LOG_FAO.
 **
+**	 4-DEC-2026	RRL	X.00-17ECO04 : StarLet 1.9.10 (TheWorks 49-81): CLI$K_IPV4 and CLI$K_IPV6 are checked by the scanner of
+**				$SCAN_FAO (!%I, !%6) instead of inet_pton(), so the rules are the same on every platform: the inet_pton()
+**				of macOS took a group of 5+ hex digits and an IPv4 octet with a leading zero ("::ffff:0192.168.1.10").
+**				A refused address is reported through $LOG_FAO with what is expected (was $LOG with an errno that
+**				inet_pton() never sets); <arpa/inet.h> and <winsock2.h> are no longer needed.
+**
 **--
 */
 
@@ -98,12 +104,6 @@
 #include	<errno.h>
 #include	<time.h>
 #include	<sys/stat.h>
-#ifdef	_WIN32
-#include	<winsock2.h>		/* inet_pton() */
-#include	<ws2tcpip.h>
-#else
-#include	<arpa/inet.h>
-#endif
 #ifndef	NAME_MAX
 #define	NAME_MAX	255		/* Windows has no NAME_MAX; 255 is the NTFS file name limit as well */
 #endif
@@ -264,10 +264,21 @@ const char	*a_val = *a_valp;
 		{
 		case	CLI$K_IPV4:
 		case	CLI$K_IPV6:
-			if ( 1 != inet_pton(pqdesc->type == CLI$K_IPV4 ? AF_INET : AF_INET6, a_val, buf) )
+			{
+			size_t	l_pos = 0;
+			uint8_t	l_addr [16];
+
+			/* The scanner of $SCAN_FAO (!%I, !%6), not inet_pton(): the same strict rules on every platform -
+			** the inet_pton() of macOS takes a group of 5+ hex digits and an octet with a leading zero.  The
+			** control string is the whole value, so anything after the address is refused too.
+			*/
+			if ( !(1 & $SCAN_FAO(pqdesc->type == CLI$K_IPV4 ? "!%I" : "!%6", a_val, strlen(a_val), &l_pos, $U8(l_addr))) )
 				return	(clictx->opts & CLI$M_OPSIGNAL)
-					? $LOG(STS$K_ERROR, "Value '%s' cannot be converted, errno=%d", a_val, errno)
+					? $LOG_FAO(STS$K_ERROR, (pqdesc->type == CLI$K_IPV4)
+						? "Value '!AZ' is not an IPv4 address: expected four decimal numbers 0..255 with dots, no leading zeros"
+						: "Value '!AZ' is not an IPv6 address: expected the text form of RFC 4291, 1 to 4 hex digits in a group", a_val)
 					: STS$K_ERROR;
+			}
 			break;
 
 		case	CLI$K_NUM:

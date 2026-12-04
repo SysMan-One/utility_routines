@@ -1762,7 +1762,7 @@ typedef struct __cli__verb__ {
 | `CLI$K_FILE` | Any text; not checked |
 | `CLI$K_NUM` | An unsigned number, decimal, `0x` hexadecimal or octal with a leading `0`; the whole token must be the number (no minus sign, no blank before it, no trailing text; a `+` before it is taken) and must fit 64 bits |
 | `CLI$K_DATE` | `dd-mm-yyyy`, optionally followed by a separator (`-`, a blank or `T`) and `hh:mm[:ss]`; the day is checked against the month, leap years included, and nothing may follow |
-| `CLI$K_IPV4`, `CLI$K_IPV6` | An address that `inet_pton` accepts |
+| `CLI$K_IPV4`, `CLI$K_IPV6` | An address, checked with the scanner of `$SCAN_FAO` (`!%I`, `!%6`), so the rules are the same on every platform: IPv4 is four numbers 0..255 with dots and no leading zero (`01.2.3.4` is refused); IPv6 is a text form of RFC 4291 (`::`, `::1`, `2001:DB8::1`, `::ffff:1.2.3.4`), 1 to 4 hex digits in a group, no zone and no brackets. Since 1.9.10; before it the check was `inet_pton`, which on macOS also takes `12345::1` and `::ffff:0192.168.1.10` |
 | `CLI$K_OPT` | No value: a switch |
 | `CLI$K_QSTRING` | Any text; not checked |
 | `CLI$K_UUID` | The canonical 36-character form |

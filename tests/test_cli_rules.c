@@ -6,7 +6,7 @@
 **	(SET/SETUP), synonyms, extra words, sub-verb help, the stored keyword and
 **	__cli$get_keyword(), unknown qualifiers, the silent probe of an absent item
 **	under CLI$M_OPSIGNAL, "/q value" without '=', date and number validation, the text
-**	of a refused number.
+**	of a refused number, the strict IPv4/IPv6 values (the rules of !%I/!%6 of $SCAN_FAO on every platform).
 **
 **  MODULE:  test_cli_rules.c
 **--
@@ -53,6 +53,11 @@ static CLI_PQDESC s_q [] = {
 	{ .name={$ASCINI("tags")},   .type=CLI$K_QSTRING, .pn=CLI$K_QUAL, .flag=CLI$M_LIST },
 	{ .name={0} }
 };
+static CLI_PQDESC s_qnet [] = {
+	{ .name={$ASCINI("ip4")}, .type=CLI$K_IPV4, .pn=CLI$K_QUAL },
+	{ .name={$ASCINI("ip6")}, .type=CLI$K_IPV6, .pn=CLI$K_QUAL },
+	{ .name={0} }
+};
 static CLI_VERB s_stat_sub [] = {
 	{ .name={$ASCINI("statistics")}, .act_rtn=s_act_stat, .quals=s_q },
 	{ .name={0} }
@@ -66,6 +71,7 @@ static CLI_VERB s_cmds [] = {
 	{ .name={$ASCINI("dev")},     .act_rtn=s_act_set, .params=s_pdev, .quals=s_q },
 	{ .name={$ASCINI("num")},     .act_rtn=s_act_set, .params=s_pnum, .quals=s_q },
 	{ .name={$ASCINI("sort")},    .act_rtn=s_act_set, .params=s_p1, .quals=s_q },
+	{ .name={$ASCINI("net")},     .act_rtn=s_act_set, .quals=s_qnet },
 	{ .name={0} }
 };
 
@@ -380,6 +386,57 @@ int		l_st;
 		l_st = s_parse(CLI$M_OPSIGNAL, 3, l_a, &l_ctx);
 		s_capture_end(l_log, sizeof(l_log));
 		CHECK( !(1 & l_st) && strstr(l_log, l_m[i].msg) && !strstr(l_log, "valid unsigned"), "/blocks=%s: the message '%s', got '%s'", l_m[i].v, l_m[i].msg, l_log);
+		__cli$cleanup(l_ctx);
+		}
+	}
+
+	/* --- IPv4 and IPv6 values: the same strict rules on every platform (TheWorks 49-81) ---
+	** The inet_pton() of macOS takes a group of 5+ hex digits and an octet with a leading zero; CLI$K_IPV4/IPV6
+	** refuse them as !%I/!%6 of $SCAN_FAO do, wherever the test runs.
+	*/
+	{
+	static const struct { const char *q; const char *v; int ok; } l_ip[] = {
+		{ "ip4", "0.0.0.0", 1 }, { "ip4", "255.255.255.255", 1 }, { "ip4", "192.168.55.67", 1 }, { "ip4", "10.0.0.1", 1 },
+		{ "ip4", "01.2.3.4", 0 }, { "ip4", "1.2.3.010", 0 }, { "ip4", "192.168.001.1", 0 }, { "ip4", "256.1.1.1", 0 },
+		{ "ip4", "1.2.3", 0 }, { "ip4", "1.2.3.4.5", 0 }, { "ip4", "127.1", 0 }, { "ip4", "0x7f.0.0.1", 0 },
+		{ "ip4", "1.2.3.4x", 0 }, { "ip4", "1.2.3.4 ", 0 }, { "ip4", " 1.2.3.4", 0 }, { "ip4", "1.2.3.-4", 0 }, { "ip4", "::1", 0 },
+		{ "ip6", "::", 1 }, { "ip6", "::1", 1 }, { "ip6", "::ffff:1.2.3.4", 1 }, { "ip6", "::FFFF:1.2.3.4", 1 },
+		{ "ip6", "2001:DB8::1", 1 }, { "ip6", "2001:db8:0:0:0:0:0:1", 1 }, { "ip6", "FE80::ABCD:EF01", 1 },
+		{ "ip6", "1:2:3:4:5:6:7:8", 1 }, { "ip6", "1:2:3:4:5:6:1.2.3.4", 1 }, { "ip6", "abcd::", 1 }, { "ip6", "0000:00::0", 1 },
+		{ "ip6", "12345::1", 0 }, { "ip6", "::00001", 0 }, { "ip6", "1:2:3:4:5:6:7:12345", 0 },
+		{ "ip6", "::ffff:0192.168.1.10", 0 }, { "ip6", "::ffff:1.2.3.04", 0 }, { "ip6", "::ffff:1.2.3", 0 }, { "ip6", "::ffff:256.1.1.1", 0 },
+		{ "ip6", "1:2:3:4:5:6:7:8:9", 0 }, { "ip6", "1:2:3:4:5:6:7", 0 }, { "ip6", "1:2:3:4:5:6:7:8::", 0 }, { "ip6", ":::", 0 },
+		{ "ip6", "1::2::3", 0 }, { "ip6", "1:", 0 }, { "ip6", ":1", 0 }, { "ip6", "::1 ", 0 }, { "ip6", "fe80::1%eth0", 0 },
+		{ "ip6", "g::1", 0 }, { "ip6", "1.2.3.4", 0 }, { "ip6", "[::1]", 0 } };
+
+	for (unsigned i = 0; i < sizeof(l_ip) / sizeof(l_ip[0]); i++)
+		{
+		char	l_arg[64], *l_a[] = { "net", l_arg };
+
+		snprintf(l_arg, sizeof(l_arg), "/%s=%s", l_ip[i].q, l_ip[i].v);
+		l_st = s_parse(0, 2, l_a, &l_ctx);
+		CHECK( !!(1 & l_st) == l_ip[i].ok, "/%s=\"%s\" must %s", l_ip[i].q, l_ip[i].v, l_ip[i].ok ? "pass" : "fail");
+
+		if ( (1 & l_st) && l_ip[i].ok )
+			CHECK( (1 & __cli$get_value(l_ctx, &s_qnet[l_ip[i].q[2] == '6'], &l_v)) && asc_eq(&l_v, l_ip[i].v), "/%s=%s is stored as typed", l_ip[i].q, l_ip[i].v);
+		__cli$cleanup(l_ctx);
+		}
+	}
+
+	/* --- a refused address says what is expected --- */
+	{
+	static const struct { const char *arg; const char *msg; } l_m[] = {
+		{ "/ip4=01.2.3.4", "is not an IPv4 address: expected four decimal numbers 0..255 with dots, no leading zeros" },
+		{ "/ip6=12345::1", "is not an IPv6 address: expected the text form of RFC 4291" } };
+
+	for (unsigned i = 0; i < sizeof(l_m) / sizeof(l_m[0]); i++)
+		{
+		char	*l_a[] = { "net", (char *) l_m[i].arg };
+
+		s_capture_begin();
+		l_st = s_parse(CLI$M_OPSIGNAL, 2, l_a, &l_ctx);
+		s_capture_end(l_log, sizeof(l_log));
+		CHECK( !(1 & l_st) && strstr(l_log, l_m[i].msg), "%s: the message '%s', got '%s'", l_m[i].arg, l_m[i].msg, l_log);
 		__cli$cleanup(l_ctx);
 		}
 	}

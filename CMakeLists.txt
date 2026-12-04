@@ -304,13 +304,19 @@
 #					test_logrotate and test_log_overflow); the macOS job - the inet_pton() of Darwin takes a
 #					group of 5+ hex digits and an octet with a leading zero ("::ffff:0192.168.1.10"), which
 #					RFC 4291/3986 and glibc refuse: test_scan_fao requires the scanner to refuse such strings.
+#		 4-DEC-2026	RRL	VERSION -> 1.9.10 (TheWorks 49-81). cli_routines.c X.00-17ECO04: the values of
+#					CLI$K_IPV4 and CLI$K_IPV6 are checked by the scanner of $SCAN_FAO (!%I, !%6) instead of
+#					inet_pton(), so the rules are the same on every platform (the inet_pton() of macOS takes a
+#					group of 5+ hex digits and an octet with a leading zero); a refused address says what is
+#					expected.  test_cli_rules: the refused lax forms and the valid ones ("::", "::ffff:1.2.3.4",
+#					upper case hex).
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.9.9 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.9.10 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.

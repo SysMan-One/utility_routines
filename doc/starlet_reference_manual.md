@@ -3,10 +3,10 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.9.9
+    Software Version:   STARLET Version 1.9.10
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
-    Date:               3-DEC-2026
+    Date:               4-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -50,6 +50,14 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.9.10
+
+Version 1.9.10 checks the values of type `CLI$K_IPV4` and `CLI$K_IPV6` with the scanner of `$SCAN_FAO`
+(`!%I` and `!%6`), not with `inet_pton`. So the rules are the same on every platform, those of glibc: on
+macOS a group of more than 4 hex digits (`12345::1`) and an octet with a leading zero in the IPv4 tail
+(`::ffff:0192.168.1.10`) are now refused too, as on Linux; a platform whose `inet_pton` was laxer in other
+ways (Windows was not compared) refuses those forms now as well. With `CLI$M_OPSIGNAL` the refusal says what is expected (Section 4.2).
 
 ## Changes in Version 1.9.9
 
@@ -5131,7 +5139,8 @@ dotted IPv4 address in the last 32 bits (`::ffff:192.168.1.10`). The parser is t
 `inet_pton`, so it builds on every platform of the library; the regression test checks that it
 accepts what `inet_pton` accepts and gives the same octets. Like glibc, it refuses a group of more than
 4 hex digits and an octet of the IPv4 part with a leading zero (`::ffff:0192.168.1.10`), which the
-`inet_pton` of macOS takes. Because the run is greedy, write a port
+`inet_pton` of macOS takes. The value types `CLI$K_IPV4` and `CLI$K_IPV6` of `cli_routines` are checked
+with `!%I` and `!%6` (Section 4.2). Because the run is greedy, write a port
 after an IPv6 address in brackets: `[!%6]:!UW`. A bad IPv6 address is `FAO$K_BADFLD` at its start.
 
 ### 3.3.6 Blanks, Line Ends, Word Ends and Comments
@@ -6306,8 +6315,8 @@ skipped). In the table, "error" is `STS$K_ERROR`.
 | `CLI$K_FILE` | 1 | None; any text |
 | `CLI$K_DATE` | 2 | Strict. `dd-mm-yyyy` (one or two digits for the day and the month, up to four for the year, a year of at least 1), then optionally a separator (`-`, a blank or `T`) and `hh:mm` or `hh:mm:ss`. The month, the day (with the leap-year rule) and the time of day are checked; text after the value is an error |
 | `CLI$K_NUM` | 3 | An unsigned number: `strtoull` with base 0 must consume all the text, with no range error: decimal, octal (leading 0) and hexadecimal (leading 0x or 0X). A leading `+` is taken (`+5`). A minus sign or a leading blank (a space, a tab, a CR, a LF, a VT or a FF) is an error. With `CLI$M_OPSIGNAL` the refusal says what is expected: `Value '12x' is not a number: expected an unsigned decimal number, a hexadecimal one with 0x or an octal one with a leading 0`; a number of more than 64 bits: `Value '...' is out of range: an unsigned number of at most 64 bits is expected` |
-| `CLI$K_IPV4` | 4 | `inet_pton(AF_INET)` must succeed (strict dotted decimal) |
-| `CLI$K_IPV6` | 5 | `inet_pton(AF_INET6)` must succeed |
+| `CLI$K_IPV4` | 4 | `!%I` of `$SCAN_FAO` must take all the text: four decimal numbers 0..255 with dots, no leading zero (`01.2.3.4` is an error), nothing before or after. With `CLI$M_OPSIGNAL` the refusal is `Value '01.2.3.4' is not an IPv4 address: expected four decimal numbers 0..255 with dots, no leading zeros` |
+| `CLI$K_IPV6` | 5 | `!%6` of `$SCAN_FAO` must take all the text: an IPv6 address in the text forms of RFC 4291 (`::`, `::1`, `2001:DB8::1`, `::ffff:1.2.3.4`; hex digits in either case), 1 to 4 hex digits in a group, no leading zero in the IPv4 part, no zone (`%eth0`), no brackets. The rules are the same on every platform (the `inet_pton` of macOS is laxer). With `CLI$M_OPSIGNAL` the refusal is `Value '...' is not an IPv6 address: expected the text form of RFC 4291, 1 to 4 hex digits in a group` |
 | `CLI$K_OPT` | 7 | None; a flag. A value, if given, is stored and not checked |
 | `CLI$K_QSTRING` | 8 | None. The quotes, if any, are part of the text; the shell removes them first |
 | `CLI$K_UUID` | 9 | Exactly 36 characters in the form 8-4-4-4-12 of hexadecimal digits |
@@ -6319,7 +6328,8 @@ skipped). In the table, "error" is `STS$K_ERROR`.
 The value 6 is not used. `CLI$K_QUAL` is also 9, but it is a kind of item, not a value type, and the two
 are never mixed. The text of a value is stored as it was typed, except a `CLI$K_KWD` value, which is stored as the
 full keyword of the table. The check does not convert the value: the program converts it (with
-`strtoull`, `inet_pton`, `__util$bintim`) when it uses it.
+`strtoull`, `$SCAN_FAO` and `!%I` or `!%6`, `__util$bintim`) when it uses it. `$SCAN_FAO` takes exactly
+what the check took; `inet_pton` of glibc takes the same, that of macOS takes more.
 
 ## 4.3 Flags and Options
 
