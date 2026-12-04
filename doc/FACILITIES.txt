@@ -23,6 +23,7 @@
 0x0001	UTILS		StarLet			utility_routines.h (__FAC$_UTILS__)
 0x0087	TTR		tootoo3/TTR		src/tootoo3_msgs.h (decimal 135)
 0x008A	T2R		mbus-gw-t2r		src/t2r_msgs.h (decimal 138)
+0x008B	N2S		net2serial		src/msgs.h (decimal 139)		in the code since X.00-05 (25-AUG-2026), registered 04-DEC-2026
 0x00AB	TPU		yaTPU			tpumsg.h (TPU$_FACILITY)
 0x0110	HELP		vHELP			include/helpdef.h
 0x0111	SEARCH		SEARCH			include/srchdef.h
