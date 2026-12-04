@@ -1,6 +1,6 @@
 #define	__MODULE__	"AVPROTO"
-#define	__IDENT__	"X.94-12ECO1"
-#define	__REV__		"94.12.1"
+#define	__IDENT__	"X.94-12ECO02"
+#define	__REV__		"94.12.2"
 
 
 /*
@@ -51,6 +51,9 @@
 **
 **	28-JUL-2026	RRL	X.94-09 : Routine prefix avproto_ renamed to __tlv$ (uppercase types AVPROTO_PDU/HDR/TLV unchanged).
 **
+**	 4-DEC-2026	RRL	X.94-12ECO02 : StarLet 1.9.11 (TheWorks 49-89): the bare $LOG calls are $LOG_FAO now (!UL/!SL/!XW/!XL/!AZ instead of printf directives);
+**				record index and offset are plain !UL (no cut at 4 digits), the former %#x ones are 0x + 8 upper-case digits, tag/id/type !XW.
+**
 **--
 */
 
@@ -62,6 +65,7 @@
 #include	<string.h>
 
 #include	"utility_routines.h"
+#include	"starlet.h"		/* $LOG_FAO: the FAO parameter list (fao_prm_t)	*/
 #include	"avproto.h"	/* Constants and data structure definitions; <endian.h> or its Windows stand-ins */
 
 /*
@@ -106,11 +110,11 @@ AVPROTO_PDU *	l_pdu = (AVPROTO_PDU *) a_pdup;
 
 	/* The PDU area must hold at least the fixed header */
 	if ( a_pdusz < sizeof(AVPROTO_HDR) )
-		return	$LOG(STS$K_ERROR, "PDU area too small: %u octets", a_pdusz);
+		return	$LOG_FAO(STS$K_ERROR, "PDU area too small: !UL octets", a_pdusz);
 
 	/* The tag id owns twelve bits and the type four: a wider value would corrupt the neighbouring field */
 	if ( (a_v_tag > 0x0fff) || (a_v_type > 0xf) )
-		return	$LOG(STS$K_ERROR, "Tag id/type out of range: tag=%u, type=%u", a_v_tag, a_v_type);
+		return	$LOG_FAO(STS$K_ERROR, "Tag id/type out of range: tag=!UL, type=!UL", a_v_tag, a_v_type);
 
 	/* The real length of the record: the size of the type, or the caller's size for an octet block */
 	switch ( a_v_type )
@@ -136,22 +140,22 @@ AVPROTO_PDU *	l_pdu = (AVPROTO_PDU *) a_pdup;
 
 			/* The length field of the TLV is sixteen bits wide */
 			if ( l_len > USHRT_MAX )
-				return	$LOG(STS$K_ERROR, "Value too long for tag=%u: %u octets", a_v_tag, a_valsz);
+				return	$LOG_FAO(STS$K_ERROR, "Value too long for tag=!UL: !UL octets", a_v_tag, a_valsz);
 		}
 
 	/* A fixed-size value must be supplied in full; 0 or a short size is the caller's bug, never guessed */
 	if ( l_fixed && (a_valsz < l_len) )
-		return	$LOG(STS$K_ERROR, "Value size %u is less than %u required for tag=%u, type=%u", a_valsz, l_len, a_v_tag, a_v_type);
+		return	$LOG_FAO(STS$K_ERROR, "Value size !UL is less than !UL required for tag=!UL, type=!UL", a_valsz, l_len, a_v_tag, a_v_type);
 
 	if ( l_len && !a_val )
-		return	$LOG(STS$K_ERROR, "No value for tag=%u, type=%u", a_v_tag, a_v_type);
+		return	$LOG_FAO(STS$K_ERROR, "No value for tag=!UL, type=!UL", a_v_tag, a_v_type);
 
 	/* Get current PDU's payload size from the header */
 	l_used = be32toh(l_pdu->r_hdr.u_len);
 
 	/* A declared payload can not be larger than the given PDU area (no unsigned underflow) */
 	if ( l_used > (unsigned) (a_pdusz - sizeof(AVPROTO_HDR)) )
-		return	$LOG(STS$K_ERROR, "Corrupted PDU: payload=%u > area=%u", l_used, (unsigned) (a_pdusz - sizeof(AVPROTO_HDR)));
+		return	$LOG_FAO(STS$K_ERROR, "Corrupted PDU: payload=!UL > area=!UL", l_used, (unsigned) (a_pdusz - sizeof(AVPROTO_HDR)));
 
 	/* Free space left in the PDU's payload area */
 	l_free = (unsigned) (a_pdusz - sizeof(AVPROTO_HDR)) - l_used;
@@ -161,7 +165,7 @@ AVPROTO_PDU *	l_pdu = (AVPROTO_PDU *) a_pdup;
 
 	/* Check for free space by the real length of the record (l_len <= 65535, no wrap) */
 	if ( (sizeof (AVPROTO_TLV) + l_len) > l_free )
-		return	$LOG(STS$K_ERROR, "No free space for tag=%u, type=%u, len=%u", a_v_tag, a_v_type, l_len);
+		return	$LOG_FAO(STS$K_ERROR, "No free space for tag=!UL, type=!UL, len=!UL", a_v_tag, a_v_type, l_len);
 
 	/* Set TLV pointer to end of the current PDU  */
 	l_ptlv = (AVPROTO_TLV *) (l_pchar);
@@ -259,7 +263,7 @@ AVPROTO_PDU *	l_pdu = (AVPROTO_PDU *) a_pdup;
 
 	/* The PDU area must hold at least the fixed header */
 	if ( a_pdusz < sizeof(AVPROTO_HDR) )
-		return	$LOG(STS$K_ERROR, "PDU area too small: %u octets", a_pdusz);
+		return	$LOG_FAO(STS$K_ERROR, "PDU area too small: !UL octets", a_pdusz);
 
 	/* Effective payload limit = min(declared by header, really available) - do not trust a lying header */
 	l_limit = be32toh(l_pdu->r_hdr.u_len);
@@ -317,7 +321,7 @@ AVPROTO_PDU *	l_pdu = (AVPROTO_PDU *) a_pdup;
 	/* The wire length of a fixed-size record must match its type: a hostile record must not be over-read or half-copied */
 	if ( ((l_type == TAG$K_WORD) && (l_wlen != sizeof(uint16_t))) || ((l_type == TAG$K_LONGWORD) && (l_wlen != sizeof(uint32_t)))
 		|| ((l_type == TAG$K_QWORD) && (l_wlen != sizeof(uint64_t))) || ((l_type == TAG$K_UUID) && (l_wlen != 16)) )
-		return	$LOG(STS$K_ERROR, "Bad length %u of the record tag=%u, type=%u", l_wlen, l_tag, l_type);
+		return	$LOG_FAO(STS$K_ERROR, "Bad length !UL of the record tag=!UL, type=!UL", l_wlen, l_tag, l_type);
 
 	if ( !a_val || !a_v_type )
 		return	STS$K_ERROR;
@@ -337,7 +341,7 @@ AVPROTO_PDU *	l_pdu = (AVPROTO_PDU *) a_pdup;
 
 		default:
 			if ( !a_valsz )
-				return	$LOG(STS$K_ERROR, "valsz is required for variable-length tag type=%d", l_type);
+				return	$LOG_FAO(STS$K_ERROR, "valsz is required for variable-length tag type=!SL", l_type);
 
 			if ( (*a_valsz) < l_wlen )
 				return	STS$K_ERROR;
@@ -448,7 +452,7 @@ AVPROTO_PDU *	l_pdu = (AVPROTO_PDU *) a_pdup;
 
 	/* The PDU area must hold at least the fixed header */
 	if ( a_pdusz < sizeof(AVPROTO_HDR) )
-		return	$LOG(STS$K_ERROR, "PDU area too small: %u octets", a_pdusz);
+		return	$LOG_FAO(STS$K_ERROR, "PDU area too small: !UL octets", a_pdusz);
 
 	/* Effective payload limit = min(declared by header, really available) */
 	l_limit = be32toh(l_pdu->r_hdr.u_len);
@@ -505,7 +509,7 @@ AVPROTO_PDU *	l_pdu = (AVPROTO_PDU *) a_pdup;
 	/* The wire length of a fixed-size record must match its type, as in __tlv$get(): never a pointer to a short record */
 	if ( ((l_type == TAG$K_WORD) && (l_wlen != sizeof(uint16_t))) || ((l_type == TAG$K_LONGWORD) && (l_wlen != sizeof(uint32_t)))
 		|| ((l_type == TAG$K_QWORD) && (l_wlen != sizeof(uint64_t))) || ((l_type == TAG$K_UUID) && (l_wlen != 16)) )
-		return	$LOG(STS$K_ERROR, "Bad length %u of the record tag=%u, type=%u", l_wlen, l_tag, l_type);
+		return	$LOG_FAO(STS$K_ERROR, "Bad length !UL of the record tag=!UL, type=!UL", l_wlen, l_tag, l_type);
 
 	l_len = l_wlen;			/* Length of the found TLV's value block */
 
@@ -550,7 +554,7 @@ AVPROTO_PDU *	l_pdu = (AVPROTO_PDU *) a_pdu;
 
 	if ( a_pdusz < sizeof(AVPROTO_HDR) )
 		{
-		$LOG(STS$K_ERROR, "PDU area too small: %u octets", a_pdusz);
+		$LOG_FAO(STS$K_ERROR, "PDU area too small: !UL octets", a_pdusz);
 		return;
 		}
 
@@ -558,7 +562,7 @@ AVPROTO_PDU *	l_pdu = (AVPROTO_PDU *) a_pdu;
 	l_limit = be32toh(l_pdu->r_hdr.u_len);
 	l_limit = $MIN(l_limit, (unsigned) (a_pdusz - sizeof(AVPROTO_HDR)));
 
-	$LOG(STS$K_INFO, "PDU [len=%d, csr=%#x, seq=%d]", be32toh(l_pdu->r_hdr.u_len), be32toh(l_pdu->r_hdr.u_csr), be32toh(l_pdu->r_hdr.u_seq));
+	$LOG_FAO(STS$K_INFO, "PDU [len=!SL, csr=0x!XL, seq=!SL]", be32toh(l_pdu->r_hdr.u_len), be32toh(l_pdu->r_hdr.u_csr), be32toh(l_pdu->r_hdr.u_seq));
 	/* Walk every TLV record in the PDU and print tag / type / length / value */
 
 	for ( l_pchar = (char *) l_pdu->r_tlv, l_pos = l_count = 0; l_pos < l_limit; l_count++ )
@@ -574,7 +578,7 @@ AVPROTO_PDU *	l_pdu = (AVPROTO_PDU *) a_pdu;
 		/* The whole TLV must fit */
 		if ( (l_pos + sizeof(AVPROTO_TLV) + l_wlen) > l_limit )
 			{
-			$LOG(STS$K_ERROR, "[%04.4d] truncated TLV [tag=%04x, len=%u] at offset %u", l_count, l_wtag, l_wlen, l_pos);
+			$LOG_FAO(STS$K_ERROR, "[!UL] truncated TLV [tag=!XW, len=!UL] at offset !UL", l_count, l_wtag, l_wlen, l_pos);
 			break;
 			}
 
@@ -588,10 +592,10 @@ AVPROTO_PDU *	l_pdu = (AVPROTO_PDU *) a_pdu;
 			l_hexbuf2[2 * l_chunk] = '\0';
 
 			if ( !l_off )
-				$LOG(STS$K_INFO, "[%04.4d] TLV [tag=%04x(id=%04x, type=%04x), len=%02d] 0x%s:0x%s",
+				$LOG_FAO(STS$K_INFO, "[!UL] TLV [tag=!XW(id=!XW, type=!XW), len=!UL] 0x!AZ:0x!AZ",
 				     l_count, l_wtag, l_vtag, l_vtype, l_wlen, l_hexbuf1, l_hexbuf2);
 			else
-				$LOG(STS$K_INFO, "[%04.4d]   +%04u: 0x%s", l_count, l_off, l_hexbuf2);
+				$LOG_FAO(STS$K_INFO, "[!UL]   +!UL: 0x!AZ", l_count, l_off, l_hexbuf2);
 
 			l_off += l_chunk;
 			} while ( l_off < l_wlen );
@@ -682,7 +686,7 @@ char	welcome [] = "This is an answer to request: cmd/seq=%u/%u",
 
 	/* Get header's values of the PDU */
 	if ( !(1 & __tlv$hget (pdu, VCLOUD$K_PROTOSIG,  &u_len, &u_csr, &u_seq)) )
-		return	$LOG(STS$K_ERROR, "Malformed or corrupted PDU");
+		return	$LOG_FAO(STS$K_ERROR, "Malformed or corrupted PDU");
 
 	/* Retrieve attributes from the request */
 	ulen = sizeof(uname);
@@ -795,15 +799,15 @@ struct pollfd pfd = {sd, POLLIN, 0};
 		if ( !SSL_pending(ssl) ) /* Is the internal SSL' buffer empty ?*/
 			{
 			if( 0 >  (status = poll(&pfd, 1, 1000)) && (errno != EINTR) )
-				return	$LOG(STS$K_ERROR, "[#%d] poll/select() -> %d, errno=%d, requested %d octets, rest %d octets", sd, status, errno, bufsz, restbytes);
+				return	$LOG_FAO(STS$K_ERROR, "[#!SL] poll/select() -> !SL, errno=!SL, requested !SL octets, rest !SL octets", sd, status, errno, bufsz, restbytes);
 			else if ( (status < 0) && (errno == EINTR) )
 				{
-				$LOG(STS$K_WARN, "[#%d] poll/select() -> %d, errno=%d, requested %d octets, rest %d octets", sd, status, errno, bufsz, restbytes);
+				$LOG_FAO(STS$K_WARN, "[#!SL] poll/select() -> !SL, errno=!SL, requested !SL octets, rest !SL octets", sd, status, errno, bufsz, restbytes);
 				continue;
 				}
 
 			if ( pfd.revents & (~POLLIN) )	/* Unexpected events ?!			*/
-				return	$LOG(STS$K_FATAL, "[#%d] poll() -> %d, .revents=%08x(%08x), errno=%d",
+				return	$LOG_FAO(STS$K_FATAL, "[#!SL] poll() -> !SL, .revents=!XL(!XL), errno=!SL",
 						sd, status, pfd.revents, pfd.events, errno);
 
 			if ( !(pfd.revents & POLLIN) )	/* Non-interesting event ?		*/
@@ -813,7 +817,7 @@ struct pollfd pfd = {sd, POLLIN, 0};
 		/* Do we reach an end of I/O time ?	*/
 		if ( tmo <= 0 )
 			{
-			$LOG(STS$K_ERROR, "[#%d] Timeout (%d seconds) has been reached", sd, VCLOUD$K_IOTMO);
+			$LOG_FAO(STS$K_ERROR, "[#!SL] Timeout (!SL seconds) has been reached", sd, VCLOUD$K_IOTMO);
 			break;
 			}
 
@@ -826,7 +830,7 @@ struct pollfd pfd = {sd, POLLIN, 0};
 
 		if ( 0 >= status )
 			{
-			$LOG(STS$K_ERROR, "[#%d] recv(%d octets) -> %d, .revents=%08x(%08x), errno=%d",
+			$LOG_FAO(STS$K_ERROR, "[#!SL] recv(!SL octets) -> !SL, .revents=!XL(!XL), errno=!SL",
 					sd, restbytes, status, pfd.revents, pfd.events, errno);
 			break;
 			}
@@ -836,7 +840,7 @@ struct pollfd pfd = {sd, POLLIN, 0};
 		buf	+= status;
 		}
 
-	return	$LOG(STS$K_ERROR, "[#%d] Did not get requested %d octets in %d seconds, rest %d octets", sd, bufsz, tmo, restbytes);
+	return	$LOG_FAO(STS$K_ERROR, "[#!SL] Did not get requested !SL octets in !SL seconds, rest !SL octets", sd, bufsz, tmo, restbytes);
 }
 
 
@@ -872,15 +876,15 @@ struct pollfd pfd = {sd, POLLOUT, 0};
 	for ( restbytes = bufsz; (tmo--) && restbytes; )
 		{
 		if( 0 >  (status = poll(&pfd, 1, 1000)) && (errno != EINTR) )
-			return	$LOG(STS$K_ERROR, "[#%d] poll/select() -> %d, errno=%d, requested %d octets, rest %d octets", sd, status, errno, bufsz, restbytes);
+			return	$LOG_FAO(STS$K_ERROR, "[#!SL] poll/select() -> !SL, errno=!SL, requested !SL octets, rest !SL octets", sd, status, errno, bufsz, restbytes);
 		else if ( (status < 0) && (errno == EINTR) )
 			{
-			$LOG(STS$K_WARN, "[#%d] poll/select() -> %d, errno=%d, requested %d octets, rest %d octets", sd, status, errno, bufsz, restbytes);
+			$LOG_FAO(STS$K_WARN, "[#!SL] poll/select() -> !SL, errno=!SL, requested !SL octets, rest !SL octets", sd, status, errno, bufsz, restbytes);
 			continue;
 			}
 
 		if ( pfd.revents & (~POLLOUT) )	/* Unexpected events ?!			*/
-			return	$LOG(STS$K_FATAL, "[#%d] poll() -> %d, .revents=%08x(%08x), errno=%d",
+			return	$LOG_FAO(STS$K_FATAL, "[#!SL] poll() -> !SL, .revents=!XL(!XL), errno=!SL",
 					sd, status, pfd.revents, pfd.events, errno);
 
 		if ( !(pfd.revents & POLLOUT) )	/* No interesting event			*/
@@ -892,7 +896,7 @@ struct pollfd pfd = {sd, POLLOUT, 0};
 
 		if ( 0 >= status )
 			{
-			$LOG(STS$K_ERROR, "[#%d] send(%d octets) -> %d, .revents=%08x(%08x), errno=%d",
+			$LOG_FAO(STS$K_ERROR, "[#!SL] send(!SL octets) -> !SL, .revents=!XL(!XL), errno=!SL",
 					sd, restbytes, status, pfd.revents, pfd.events, errno);
 			break;
 			}
@@ -902,7 +906,7 @@ struct pollfd pfd = {sd, POLLOUT, 0};
 		buf	+= status;
 		}
 
-	return	$LOG(STS$K_ERROR, "[#%d] Did not put requested %d octets in %d seconds, rest %d octets", sd, bufsz, VCLOUD$K_IOTMO, restbytes);
+	return	$LOG_FAO(STS$K_ERROR, "[#!SL] Did not put requested !SL octets in !SL seconds, rest !SL octets", sd, bufsz, VCLOUD$K_IOTMO, restbytes);
 }
 
 
@@ -919,22 +923,22 @@ int	pdu_recv	(
 unsigned status, u_len, u_csr, u_seq;
 
 	if ( pdusz < sizeof(AVPROTO_HDR) )
-		return	$LOG(STS$K_ERROR, "No free space to read PDU's header");
+		return	$LOG_FAO(STS$K_ERROR, "No free space to read PDU's header");
 
 	/* Get PDU header */
 	if ( !(1 & (status = __recv_n (sd, ssl, pdubuf, sizeof(AVPROTO_HDR)))) )
-	     return	$LOG(STS$K_ERROR, "Error receiving PDU's header");
+	     return	$LOG_FAO(STS$K_ERROR, "Error receiving PDU's header");
 
 	/* Check magic, extract PDU's Length, CSR, Sequence ... */
 	if ( !(__tlv$hget (pdubuf, VCLOUD$K_PROTOSIG, &u_len, &u_csr, &u_seq)) )
-		return	$LOG(STS$K_ERROR, "Malformed or invalid PDU's header");
+		return	$LOG_FAO(STS$K_ERROR, "Malformed or invalid PDU's header");
 
 	if ( pdusz < (sizeof(AVPROTO_HDR) + u_len) )
-		return	$LOG(STS$K_ERROR, "No free space to read PDU's body (len=%d, csr=%d, seq=%d)", u_len, u_csr, u_seq);
+		return	$LOG_FAO(STS$K_ERROR, "No free space to read PDU's body (len=!SL, csr=!SL, seq=!SL)", u_len, u_csr, u_seq);
 
 	/* Read rest of the PDU */
 	if ( !(1 & (status = __recv_n (sd, ssl, pdubuf + sizeof(AVPROTO_HDR), u_len))) )
-		return	$LOG(STS$K_ERROR, "Error reading PDU's body (len=%d, csr=%d, seq=%d)", u_len, u_csr, u_seq);
+		return	$LOG_FAO(STS$K_ERROR, "Error reading PDU's body (len=!SL, csr=!SL, seq=!SL)", u_len, u_csr, u_seq);
 
 	return	STS$K_SUCCESS;
 }
@@ -952,11 +956,11 @@ unsigned status, u_len, u_csr, u_seq;
 
 	/* Check magic, extract PDU's Length, CSR, Sequence ... */
 	if ( !(__tlv$hget (pdubuf, VCLOUD$K_PROTOSIG,  &u_len, &u_csr, &u_seq)) )
-		return	$LOG(STS$K_ERROR, "Malformed or invalid PDU's header");
+		return	$LOG_FAO(STS$K_ERROR, "Malformed or invalid PDU's header");
 
 	/* Send the PDU */
 	if ( !(1 & (status = __xmit_n (sd, ssl, pdubuf, sizeof(AVPROTO_HDR) + u_len))) )
-		return	$LOG(STS$K_ERROR, "Error transmitting PDU's (len=%d, csr=%d, seq=%d)", u_len, u_csr, u_seq);
+		return	$LOG_FAO(STS$K_ERROR, "Error transmitting PDU's (len=!SL, csr=!SL, seq=!SL)", u_len, u_csr, u_seq);
 
 	return	STS$K_SUCCESS;
 }
@@ -993,13 +997,13 @@ const SSL_METHOD *method = NULL;
 						return	STS$K_SUCCESS;
 						}
 					}
-				else	$LOG(STS$K_FATAL, "Private key  does not match the public certificate");
+				else	$LOG_FAO(STS$K_FATAL, "Private key  does not match the public certificate");
 				}
 		}
 
 	ERR_print_errors_fp(stderr);
 
-	return	$LOG(STS$K_FATAL, "Error initialization of SSL stuff");
+	return	$LOG_FAO(STS$K_FATAL, "Error initialization of SSL stuff");
 }
 
 
@@ -1020,20 +1024,20 @@ SSL_CTX *ssl_ctx;
 Z0_DRIVE_KEY *pdk;
 
 	if ( !(1 & init_ssl(&ssl_ctx)) )
-		return	$LOG(STS$K_FATAL, "Error initialization client SSL context");
+		return	$LOG_FAO(STS$K_FATAL, "Error initialization client SSL context");
 
-	$LOG(STS$K_INFO, "Connecting to %s:%d", inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port));
+	$LOG_FAO(STS$K_INFO, "Connecting to !AZ:!SL", inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port));
 
 	if ( 0 > (sd = socket(AF_INET, SOCK_STREAM, 0)) )
-		return	$LOG(STS$K_ERROR, "socket() -> %d, errno = %d", sd, errno);
+		return	$LOG_FAO(STS$K_ERROR, "socket() -> !SL, errno = !SL", sd, errno);
 
 	if ( 0 > (status = connect(sd, (struct sockaddr *) rsock, sizeof(struct sockaddr))) )
-		return	$LOG(STS$K_ERROR, "connect (%s:%d) -> %d, errno = %d",
+		return	$LOG_FAO(STS$K_ERROR, "connect (!AZ:!SL) -> !SL, errno = !SL",
 			     inet_ntoa(rsock->sin_addr), ntohs(rsock->sin_port), status, errno);
 
 
 	if ( 0 > (status = setsockopt( sd, IPPROTO_TCP, TCP_NODELAY, (void *)&sd, sizeof(sd))) )
-		$LOG(STS$K_ERROR, "setsockopt()->%d, errno=%d", status, errno);
+		$LOG_FAO(STS$K_ERROR, "setsockopt()->!SL, errno=!SL", status, errno);
 
 	/* We have etsablished the TCP-connection, so try to establishing SSL session */
 	ssl = SSL_new(ssl_ctx);
@@ -1061,9 +1065,9 @@ Z0_DRIVE_KEY *pdk;
 	__tlv$dump (pdu);
 
 	if ( !(1 & pdu_xmit (sd, ssl, pdu)) )
-		$LOG(STS$K_ERROR, "Error sending request to Keys Depo");
+		$LOG_FAO(STS$K_ERROR, "Error sending request to Keys Depo");
 	else if ( !(1 & pdu_recv (sd, ssl, pdu, sizeof(pdubuf))) )
-		$LOG(STS$K_ERROR, "Error receiving answer from Keys Depo");
+		$LOG_FAO(STS$K_ERROR, "Error receiving answer from Keys Depo");
 	else	{
 		__tlv$dump (pdu);
 
@@ -1071,14 +1075,14 @@ Z0_DRIVE_KEY *pdk;
 		i = 0;
 
 		if ( !(1 & (status = __tlv$get (pdu, NULL, VCLOUD$K_TAG_RESULT, &v_type, &i, NULL))) )
-			status = $LOG(STS$K_ERROR, "Answer did not contains result code");
+			status = $LOG_FAO(STS$K_ERROR, "Answer did not contains result code");
 
 		if ( i != 1 )
-			status = $LOG(STS$K_ERROR, "Error processing request, relt code=%#x", i);
+			status = $LOG_FAO(STS$K_ERROR, "Error processing request, relt code=0x!XL", i);
 		else	{
 			valsz = sizeof(Z0_DRIVE_KEY);
 			if ( !(1 & (status = __tlv$get (pdu, NULL, VCLOUD$K_TAG_KEY, &v_type, dk, &valsz))) )
-				status = $LOG(STS$K_ERROR, "Answer did not contains DK");
+				status = $LOG_FAO(STS$K_ERROR, "Answer did not contains DK");
 			}
 		}
 
@@ -1139,10 +1143,10 @@ char	buf[512];
 		for (i = 0; i < DRIVES_MAX; i++ )
 			{
 			__util$bin2hex (dk[i].disk_id, buf, sizeof(dk[i].disk_id));
-			$LOG(STS$K_INFO, "Disk Id [%02.2d]=0x%s", i, buf);
+			$LOG_FAO(STS$K_INFO, "Disk Id [!2ZL]=0x!AZ", i, buf);
 
 			__util$bin2hex (dk[i].key, buf, sizeof(dk[i].key));
-			$LOG(STS$K_INFO, "Disk Key[%02.2d]=0x%s", i, buf);
+			$LOG_FAO(STS$K_INFO, "Disk Key[!2ZL]=0x!AZ", i, buf);
 			}
 		}
 

@@ -1,6 +1,6 @@
 #define	__MODULE__	"CLI_ROUTINES"
-#define	__IDENT__	"X.00-17ECO04"
-#define	__REV__		"0.17.4"
+#define	__IDENT__	"X.00-17ECO05"
+#define	__REV__		"0.17.5"
 
 /*
 **++
@@ -81,6 +81,9 @@
 **				of macOS took a group of 5+ hex digits and an IPv4 octet with a leading zero ("::ffff:0192.168.1.10").
 **				A refused address is reported through $LOG_FAO with what is expected (was $LOG with an errno that
 **				inet_pton() never sets); <arpa/inet.h> and <winsock2.h> are no longer needed.
+**
+**	 4-DEC-2026	RRL	X.00-17ECO05 : StarLet 1.9.11 (TheWorks 49-89): every message goes through $LOG_FAO (the stat() refusal of CLI$K_FILE was a bare
+**				$LOG with %s/%d; names and keywords are shown with !AD, numbers with !SL, hex with !XQ).
 **
 **--
 */
@@ -312,7 +315,7 @@ const char	*a_val = *a_valp;
 		case	CLI$K_DATE:
 			if ( !(1 & s_cli$date_check(a_val)) )
 				return	(clictx->opts & CLI$M_OPSIGNAL)
-					? $LOG(STS$K_ERROR, "Illformed date/time value '%s'", a_val)
+					? $LOG_FAO(STS$K_ERROR, "Illformed date/time value '!AZ'", a_val)
 					: STS$K_ERROR;
 			break;
 
@@ -327,7 +330,7 @@ const char	*a_val = *a_valp;
 
 			if ( stat(cp, &l_st) )
 				return	(clictx->opts & CLI$M_OPSIGNAL)
-					? $LOG(STS$K_ERROR, "stat(%s), errno=%d", cp, errno)
+					? $LOG_FAO(STS$K_ERROR, "stat(!AZ), errno=!SL", cp, errno)
 					: STS$K_ERROR;
 			}
 			break;
@@ -345,7 +348,7 @@ const char	*a_val = *a_valp;
 					&l_u[0], &l_u[1], &l_u[2], &l_u[3], &l_u[4], &l_u[5], &l_n))
 				|| (l_n != 36) || (a_val[36] != '\0') )
 				return	(clictx->opts & CLI$M_OPSIGNAL)
-					? $LOG(STS$K_ERROR, "Illformed UUID value '%s'", a_val)
+					? $LOG_FAO(STS$K_ERROR, "Illformed UUID value '!AZ'", a_val)
 					: STS$K_ERROR;
 			}
 			break;
@@ -375,7 +378,7 @@ const char	*a_val = *a_valp;
 			/* Absolute or delta time, validated by the starlet parser (1 & status). */
 			if ( !(1 & __util$bintim(a_val, &l_tim)) )
 				return	(clictx->opts & CLI$M_OPSIGNAL)
-					? $LOG(STS$K_ERROR, "Illformed time value '%s'", a_val)
+					? $LOG_FAO(STS$K_ERROR, "Illformed time value '!AZ'", a_val)
 					: STS$K_ERROR;
 			}
 			break;
@@ -393,7 +396,7 @@ const char	*a_val = *a_valp;
 			    || (6 == sscanf(a_val, "%2x-%2x-%2x-%2x-%2x-%2x%n",
 					&l_o[0], &l_o[1], &l_o[2], &l_o[3], &l_o[4], &l_o[5], &l_n2) && (a_val[l_n2] == '\0'))) )
 				return	(clictx->opts & CLI$M_OPSIGNAL)
-					? $LOG(STS$K_ERROR, "Illformed MAC address '%s'", a_val)
+					? $LOG_FAO(STS$K_ERROR, "Illformed MAC address '!AZ'", a_val)
 					: STS$K_ERROR;
 			}
 			break;
@@ -491,8 +494,8 @@ char	spaces [64];
 	for ( verb = verbs; $ASCLEN(&verb->name); verb++)
 		{
 		if ( !level )
-			$LOG(STS$K_INFO, "Show verb '%.*s' : ", $ASC(&verb->name));
-		else	$LOG(STS$K_INFO, " %.*s%.*s", $MIN(level * 2, (int) sizeof(spaces)), spaces, $ASC(&verb->name));
+			$LOG_FAO(STS$K_INFO, "Show verb '!AD' : ", $ASC(&verb->name));
+		else	$LOG_FAO(STS$K_INFO, " !AD!AD", $MIN(level * 2, (int) sizeof(spaces)), spaces, $ASC(&verb->name));
 
 		/* A sub-verb table is listed once, one level deeper; our own level stays as it is */
 		if ( verb->next )
@@ -500,24 +503,24 @@ char	spaces [64];
 
 		for ( par = verb->params; par && par->pn; par++)
 			{
-			$LOG(STS$K_INFO, "   P%d - '%.*s' (%s)", par->pn, $ASC(&par->name), __cli$val_type (par->type));
+			$LOG_FAO(STS$K_INFO, "   P!SL - '!AD' (!AZ)", par->pn, $ASC(&par->name), __cli$val_type (par->type));
 
 			if ( par->kwd )
 				{
 				for ( kwd = par->kwd; $ASCLEN(&kwd->name); kwd++)
-					$LOG(STS$K_INFO, "      %.*s=%#llx ", $ASC(&kwd->name), (unsigned long long) kwd->val);
+					$LOG_FAO(STS$K_INFO, "      !AD=0x!XQ ", $ASC(&kwd->name), (unsigned long long) kwd->val);
 				}
 			}
 
 
 		for ( qual = verb->quals; qual && $ASCLEN(&qual->name); qual++)
 			{
-			$LOG(STS$K_INFO, "   /%.*s (%s)", $ASC(&qual->name), __cli$val_type (qual->type) );
+			$LOG_FAO(STS$K_INFO, "   /!AD (!AZ)", $ASC(&qual->name), __cli$val_type (qual->type) );
 
 			if ( qual->kwd )
 				{
 				for ( kwd = qual->kwd; $ASCLEN(&kwd->name); kwd++)
-					$LOG(STS$K_INFO, "      %.*s=%#llx ", $ASC(&kwd->name), (unsigned long long) kwd->val);
+					$LOG_FAO(STS$K_INFO, "      !AD=0x!XQ ", $ASC(&kwd->name), (unsigned long long) kwd->val);
 				}
 			}
 
@@ -546,18 +549,18 @@ int	splen = 0;
 
 	memset(spaces, ' ', sizeof(spaces));
 
-	$LOG(STS$K_INFO, "CLI-parser context area");
+	$LOG_FAO(STS$K_INFO, "CLI-parser context area");
 
 
 	/* Run over command's verbs list ... */
 	for ( splen = 2, avp = clictx->vlist; avp; avp = avp->next, splen += 2)
-		$LOG(STS$K_INFO, "%.*s %.*s  ('%.*s')", $MIN(splen, (int) sizeof(spaces)), spaces, $ASC(&avp->verb->name), $ASC(&avp->val));
+		$LOG_FAO(STS$K_INFO, "!AD !AD  ('!AD')", $MIN(splen, (int) sizeof(spaces)), spaces, $ASC(&avp->verb->name), $ASC(&avp->val));
 
 	for ( avp = clictx->avlist; avp; avp = avp->next)
 		{
 		if ( avp->type != CLI$K_QUAL )
-			$LOG(STS$K_INFO, "   P%d[0:%d]='%.*s'", avp->pqdesc->pn, $ASCLEN(&avp->val), $ASC(&avp->val));
-		else	$LOG(STS$K_INFO, "   /%.*s[0:%d]='%.*s'", $ASC(&avp->pqdesc->name), $ASCLEN(&avp->val), $ASC(&avp->val));
+			$LOG_FAO(STS$K_INFO, "   P!SL[0:!SL]='!AD'", avp->pqdesc->pn, $ASCLEN(&avp->val), $ASC(&avp->val));
+		else	$LOG_FAO(STS$K_INFO, "   /!AD[0:!SL]='!AD'", $ASC(&avp->pqdesc->name), $ASCLEN(&avp->val), $ASC(&avp->val));
 		}
 }
 
@@ -678,7 +681,7 @@ int	nmatch = 0, qlog = opts & CLI$M_OPTRACE;
 
 	/* An empty token would be matched by strncasecmp() against every keyword */
 	if ( !klist || (0 >= len) )
-		return	(opts & CLI$M_OPSIGNAL) ? $LOG(STS$K_ERROR, "Empty keyword") : STS$K_ERROR;
+		return	(opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_ERROR, "Empty keyword") : STS$K_ERROR;
 
 	for ( krun = klist; $ASCLEN(&krun->name); krun++)
 		{
@@ -711,7 +714,7 @@ int	nmatch = 0, qlog = opts & CLI$M_OPTRACE;
 
 	if ( 1 < nmatch )
 		return	(opts & CLI$M_OPSIGNAL)
-			? $LOG(STS$K_FATAL, "Ambiguous input '%.*s'", len, sts)
+			? $LOG_FAO(STS$K_FATAL, "Ambiguous input '!AD'", len, sts)
 			: STS$K_FATAL;
 
 	if ( ksel )
@@ -721,7 +724,7 @@ int	nmatch = 0, qlog = opts & CLI$M_OPTRACE;
 		}
 
 	return	(opts & CLI$M_OPSIGNAL)
-		? $LOG(STS$K_ERROR, "Illegal or unrecognized keyword '%.*s'", len, sts)
+		? $LOG_FAO(STS$K_ERROR, "Illegal or unrecognized keyword '!AD'", len, sts)
 		: STS$K_ERROR;
 }
 
@@ -844,11 +847,11 @@ const char	*l_cval;
 
 			if ( l_prev && ((l_prev[0] == '/') || ((l_prev[0] == '-') && (l_prev[1] == '-'))) && !strchr(l_prev, '=') )
 				return	(clictx->opts & CLI$M_OPSIGNAL)
-					? $LOG(STS$K_FATAL, "Value '%s' must follow '=' of the qualifier '%s' (write %s=%s)", aptr, l_prev, l_prev, aptr)
+					? $LOG_FAO(STS$K_FATAL, "Value '!AZ' must follow '=' of the qualifier '!AZ' (write !AZ=!AZ)", aptr, l_prev, l_prev, aptr)
 					: STS$K_FATAL;
 
 			return	(clictx->opts & CLI$M_OPSIGNAL)
-				? $LOG(STS$K_FATAL, "Too many parameters, surplus token '%s'", aptr)
+				? $LOG_FAO(STS$K_FATAL, "Too many parameters, surplus token '!AZ'", aptr)
 				: STS$K_FATAL;
 			}
 
@@ -872,12 +875,12 @@ const char	*l_cval;
 
 		if ( ambig )
 			return	(clictx->opts & CLI$M_OPSIGNAL)
-				? $LOG(STS$K_FATAL, "Ambiguous qualifier '%.*s'", len, aptr)
+				? $LOG_FAO(STS$K_FATAL, "Ambiguous qualifier '!AD'", len, aptr)
 				: STS$K_FATAL;
 
 		if ( !qsel )
 			return	(clictx->opts & CLI$M_OPSIGNAL)
-				? $LOG(STS$K_FATAL, "Unrecognized qualifier '%.*s'", len, aptr)
+				? $LOG_FAO(STS$K_FATAL, "Unrecognized qualifier '!AD'", len, aptr)
 				: STS$K_FATAL;
 
 		if ( vptr )				/* step over the '=', a NULL + 0 is an UB	*/
@@ -951,13 +954,13 @@ const char	*l_cval;
 	for ( CLI_PQDESC *r = verb->quals; r && $ASCLEN(&r->name); r++ )
 		if ( (r->flag & CLI$M_REQUIRED) && !(1 & __cli$present(clictx, r, NULL)) )
 			return	(clictx->opts & CLI$M_OPSIGNAL)
-				? $LOG(STS$K_FATAL, "Required qualifier /%.*s is missing", $ASC(&r->name))
+				? $LOG_FAO(STS$K_FATAL, "Required qualifier /!AD is missing", $ASC(&r->name))
 				: STS$K_FATAL;
 
 	for ( CLI_PQDESC *r = verb->params; r && r->pn && $ASCLEN(&r->name); r++ )
 		if ( (r->flag & CLI$M_REQUIRED) && !(1 & __cli$present(clictx, r, NULL)) )
 			return	(clictx->opts & CLI$M_OPSIGNAL)
-				? $LOG(STS$K_FATAL, "Required parameter %.*s is missing", $ASC(&r->name))
+				? $LOG_FAO(STS$K_FATAL, "Required parameter !AD is missing", $ASC(&r->name))
 				: STS$K_FATAL;
 
 	return	STS$K_SUCCESS;
@@ -1015,7 +1018,7 @@ const char	*l_cval;
 				*/
 				if ( (l_qlen > 0) && ((argv[pi][0] == '-') || ((param->type != CLI$K_FILE) && (param->type != CLI$K_DEVICE))) )
 					return	(clictx->opts & CLI$M_OPSIGNAL)
-						? $LOG(STS$K_FATAL, "Unrecognized qualifier '%.*s'", l_qlen, l_qn)
+						? $LOG_FAO(STS$K_FATAL, "Unrecognized qualifier '!AD'", l_qlen, l_qn)
 						: STS$K_FATAL;
 				}
 			}
@@ -1031,7 +1034,7 @@ const char	*l_cval;
 
 		/* Put parameter's value into the CLI context */
 		if ( !(1 & (status = __cli$add_item2ctx (clictx, param->pn, param, l_cval, 0))) )
-			return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG(STS$K_FATAL, "Error inserting P%d - %.*s into CLI context area", param->pn, $ASC(&param->name)) : STS$K_FATAL;
+			return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_FATAL, "Error inserting P!SL - !AD into CLI context area", param->pn, $ASC(&param->name)) : STS$K_FATAL;
 		}
 
 	/*
@@ -1041,7 +1044,7 @@ const char	*l_cval;
 	 * are re-checked by the CLI$M_REQUIRED loop of the __cli$parse_quals().
 	 */
 	if ( param && param->pn && (param->flag & CLI$M_REQUIRED) )
-		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG(STS$K_FATAL, "Missing P%d - %.*s !", param->pn, $ASC(&param->name)) : STS$K_FATAL;
+		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_FATAL, "Missing P!SL - !AD !!", param->pn, $ASC(&param->name)) : STS$K_FATAL;
 
 	/* Now we can extract qualifiers ... */
 	status = __cli$parse_quals(clictx, verb, argc - pi, argv + pi);
@@ -1080,7 +1083,7 @@ char		*pverb;
 	 * Sanity check for input arguments ...
 	 */
 	if ( argc < 1 )
-		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG(STS$K_FATAL, "Too few arguments") : STS$K_FATAL;
+		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_FATAL, "Too few arguments") : STS$K_FATAL;
 
 
 	pverb = argv[0];
@@ -1094,7 +1097,7 @@ char		*pverb;
 
 	/* An empty word would be a prefix of every verb */
 	if ( len < 1 )
-		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG(STS$K_FATAL, "Empty command verb") : STS$K_FATAL;
+		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_FATAL, "Empty command verb") : STS$K_FATAL;
 
 	/*
 	 * Match the verb from the command line against the verbs table by the DCL rules
@@ -1131,12 +1134,12 @@ char		*pverb;
 		vsel = vexact;
 	else if ( vamb )
 		return	(clictx->opts & CLI$M_OPSIGNAL)
-			? $LOG(STS$K_FATAL, "Ambiguous input '%.*s' (matched to : '%.*s', '%.*s')", len, pverb, $ASC(&vamb->name), $ASC(&vsel->name))
+			? $LOG_FAO(STS$K_FATAL, "Ambiguous input '!AD' (matched to : '!AD', '!AD')", len, pverb, $ASC(&vamb->name), $ASC(&vsel->name))
 			: STS$K_FATAL;
 
 	/* Found something ?*/
 	if ( !vsel )
-		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG(STS$K_FATAL, "Unrecognized command verb '%.*s'", len, pverb) : STS$K_FATAL;
+		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_FATAL, "Unrecognized command verb '!AD'", len, pverb) : STS$K_FATAL;
 
 	/*
 	 * Ok, we has got in 'vsel' a legal verb, so
@@ -1180,7 +1183,7 @@ char		*pverb;
 		{
 		if ( argc > 1 )
 			return	(clictx->opts & CLI$M_OPSIGNAL)
-				? $LOG(STS$K_FATAL, "Too many parameters for '%.*s', surplus token '%s'", $ASC(&vsel->name), argv[1])
+				? $LOG_FAO(STS$K_FATAL, "Too many parameters for '!AD', surplus token '!AZ'", $ASC(&vsel->name), argv[1])
 				: STS$K_FATAL;
 
 		return	STS$K_SUCCESS;
@@ -1245,7 +1248,7 @@ CLI_CTX	*ctx;
 	 * Sanity check for input arguments ...
 	 */
 	if ( argc < 1 )
-		return	(opts & CLI$M_OPSIGNAL) ? $LOG(STS$K_FATAL, "Too few arguments") : STS$K_FATAL;
+		return	(opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_FATAL, "Too few arguments") : STS$K_FATAL;
 
 	/* Create CLI-context area */
 	if ( !(*clictx = calloc(1, sizeof(CLI_CTX))) )
@@ -1303,10 +1306,10 @@ int	 seen = 0;
 
 	/* Sanity check */
 	if ( !clictx )
-		return	$LOG(STS$K_FATAL, "CLI-context is empty");
+		return	$LOG_FAO(STS$K_FATAL, "CLI-context is empty");
 
 	if ( !pq )
-		return	$LOG(STS$K_FATAL, "Illegal parameter/qualifier definition");
+		return	$LOG_FAO(STS$K_FATAL, "Illegal parameter/qualifier definition");
 
 	for ( item = clictx->avlist; item; item = item->next)
 		{
@@ -1330,7 +1333,7 @@ int	 seen = 0;
 			*val = item->val;
 
 			if ( !($ASCLEN(val)) )
-				return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG(STS$K_WARN, "Zero length value") : STS$K_WARN;
+				return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_WARN, "Zero length value") : STS$K_WARN;
 			}
 
 		return	STS$K_SUCCESS;
@@ -1384,7 +1387,7 @@ const ASC	*l_val = val;
 CLI_KEYWORD	*krun;
 
 	if ( !clictx || !pq || !kwd )
-		return	$LOG(STS$K_FATAL, "Illegal parameter(s) of __cli$get_keyword()");
+		return	$LOG_FAO(STS$K_FATAL, "Illegal parameter(s) of __cli$get_keyword()");
 
 	*kwd = NULL;
 
@@ -1444,10 +1447,10 @@ CLI_ITEM	*item, *l_found = NULL;
 		*state = 0;
 
 	if ( !clictx )
-		return	$LOG(STS$K_FATAL, "CLI-context is empty");
+		return	$LOG_FAO(STS$K_FATAL, "CLI-context is empty");
 
 	if ( !pq )
-		return	$LOG(STS$K_FATAL, "Illegal parameter/qualifier definition");
+		return	$LOG_FAO(STS$K_FATAL, "Illegal parameter/qualifier definition");
 
 	/*
 	 * Scan the whole list and keep the LAST matching item: when a qualifier is
@@ -1542,10 +1545,10 @@ CLI_VERB	*verb;
 	for ( item = clictx->vlist; item && item->next; item = item->next);
 
 	if ( !item )
-		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG(STS$K_FATAL, "No verb's item has been found in CLI-context") : STS$K_FATAL;
+		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_FATAL, "No verb's item has been found in CLI-context") : STS$K_FATAL;
 
 	if ( !(verb = item->verb)  )
-		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG(STS$K_FATAL, "No verb has been found in CLI-context") : STS$K_FATAL;
+		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_FATAL, "No verb has been found in CLI-context") : STS$K_FATAL;
 
 	$IFTRACE(clictx->opts & CLI$M_OPTRACE, "Action routine=%#x, argument=%#x", verb->act_rtn, verb->act_arg);
 
@@ -1553,7 +1556,7 @@ CLI_VERB	*verb;
 	if ( verb->act_rtn )
 		return	verb->act_rtn(clictx, verb->act_arg);
 
-	return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG(STS$K_WARN, "No action routine has been defined") : STS$K_WARN;
+	return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_WARN, "No action routine has been defined") : STS$K_WARN;
 
 }
 
@@ -1792,7 +1795,7 @@ int	what = (int)(intptr_t) arg;
 			break;
 
 		default:
-			$LOG(STS$K_FATAL, "Error processing SHOW command");
+			$LOG_FAO(STS$K_FATAL, "Error processing SHOW command");
 		}
 
 	return	STS$K_SUCCESS;

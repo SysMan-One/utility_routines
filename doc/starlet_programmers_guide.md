@@ -3,10 +3,10 @@
 ## Programmer's Guide
 
     Order Number:       STARLET-PG-0171
-    Software Version:   STARLET Version 1.7.1
+    Software Version:   STARLET Version 1.9.11
     Operating System:   Linux, Windows, Android
-    Revision/Update:    This manual supersedes the Programmer's Guide of Version 1.7.0.
-    Date:               31-OCT-2026
+    Revision/Update:    This manual supersedes the Programmer's Guide of Version 1.7.1.
+    Date:               4-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 

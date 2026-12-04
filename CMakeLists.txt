@@ -310,13 +310,17 @@
 #					group of 5+ hex digits and an octet with a leading zero); a refused address says what is
 #					expected.  test_cli_rules: the refused lax forms and the valid ones ("::", "::ffff:1.2.3.4",
 #					upper case hex).
+#		 4-DEC-2026	RRL	VERSION -> 1.9.11 (TheWorks 49-89). cli_routines.c X.00-17ECO05, avproto.c X.94-12ECO02,
+#					utility_routines.c V.01-34ECO14: the messages that went through the bare $LOG (printf
+#					directives) go through $LOG_FAO; the hex values of avproto are upper case, the former %#x ones zero-filled.
+#					The programmer's guides en/ru: the header brought to 1.9.11.
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.9.10 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.9.11 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.

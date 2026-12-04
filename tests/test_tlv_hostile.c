@@ -249,8 +249,35 @@ ssize_t		l_n;
 	unlink(l_name);
 
 	CHECK( strstr(l_log, "len=300"), "dump shows the 300-octet record");
-	CHECK( strstr(l_log, "+0256"), "dump continues up to offset 256");
+	CHECK( strstr(l_log, "+256"), "dump continues up to offset 256");
 	CHECK( strstr(l_log, "5a5a5a5a") || strstr(l_log, "5A5A5A5A"), "dump shows the value octets");
+	}
+
+	/* --- dump of a 12000-octet value: the offsets of the continuation lines are not cut at 4 digits (no asterisks) --- */
+	{
+	char	l_name[] = TEST$TMP "tlvh-XXXXXX";
+	int	l_lf = mkstemp(l_name);
+	unsigned char	*l_pb = s_mk(sizeof(AVPROTO_HDR) + 12100, "SIG"), *l_bb = calloc(1, 12000);
+	char	*l_lg = calloc(1, 40000);
+	ssize_t	l_nn;
+
+	memset(l_bb, 0x5A, 12000);
+	__tlv$put(l_pb, sizeof(AVPROTO_HDR) + 12100, 10, TAG$K_BBLOCK, l_bb, 12000);
+
+	__util$setlogfd(l_lf);
+	__tlv$dump(l_pb, sizeof(AVPROTO_HDR) + 12100);
+	__util$setlogfd(l_fd);
+
+	lseek(l_lf, 0, SEEK_SET);
+	l_nn = read(l_lf, l_lg, 39999);
+	l_lg[l_nn > 0 ? l_nn : 0] = '\0';
+	close(l_lf);
+	unlink(l_name);
+
+	CHECK( strstr(l_lg, "len=12000"), "dump shows the 12000-octet record");
+	CHECK( strstr(l_lg, "+11968"), "dump continues up to offset 11968");
+	CHECK( !strstr(l_lg, "*"), "no offset or length is cut to asterisks");
+	free(l_lg); free(l_bb); free(l_pb);
 	}
 	free(l_pdu);
 

@@ -3,7 +3,7 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.9.10
+    Software Version:   STARLET Version 1.9.11
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
     Date:               4-DEC-2026
@@ -50,6 +50,20 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.9.11
+
+Version 1.9.11 sends the messages of `avproto`, `cli_routines` and the log-file routines of `utility_routines`
+through `$LOG_FAO`, not through the bare `$LOG` with `printf` directives. The exception is `starlet.c`: the FAO
+engine itself keeps 8 bare `$LOG` calls, because `$LOG_FAO` there would call `__util$faol` again. The text of the
+messages changes in these points:
+
+- `__tlv$dump`: the record index and the continuation offset are plain numbers (`[3]`, `+256`, not `[0003]`, `+0256`),
+  the length is `len=5`, not `len=05`; the numbers of any size are shown whole. The tag, the identifier and the type are
+  4 upper-case hex digits (`!XW`), the PDU checksum and the result code of the demo are `0x` and 8 upper-case digits
+  (was `%#x`: `0x1`, lower case). The value octets listed by `__util$bin2hex` stay lower case.
+- `__cli$show_verbs`: the value of a keyword is `0x` and 16 upper-case hex digits (was `%#llx`, e.g. `0x1`).
+- A NULL string given to `!AZ` writes nothing; `%s` wrote `(null)`.
 
 ## Changes in Version 1.9.10
 
@@ -6354,7 +6368,7 @@ what the check took; `inet_pton` of glibc takes the same, that of macOS takes mo
 | Constant | Value | Meaning |
 |---|---|---|
 | `CLI$M_OPTRACE` | 1 | Write a trace of the parse with `$IFTRACE` |
-| `CLI$M_OPSIGNAL` | 2 | Report each error of the parse to the log with `$LOG`. Without it, the routines are silent and only return the status. The "absent" answer of `__cli$get_value` is not an error and is never reported |
+| `CLI$M_OPSIGNAL` | 2 | Report each error of the parse to the log with `$LOG_FAO`. Without it, the routines are silent and only return the status. The "absent" answer of `__cli$get_value` is not an error and is never reported |
 
 **Sizes.** `CLI$SSZ_MAXVERB` (32) is the number of leading characters of the command word that are
 compared with the verbs. `ASC$K_SZ` (255) is the size of the container of a value; the text itself is at most 254 bytes.
@@ -6594,7 +6608,7 @@ If there is no item, and `val` is not NULL, and the descriptor has a non-empty `
 routine returns the default with `STS$K_SUCCESS`. A list qualifier that was given and has been read
 to the end does NOT return the default; it fails, so a loop ends.
 
-If `clictx` or `pq` is NULL, the routine writes a message to the log with `$LOG`, whatever `opts` says,
+If `clictx` or `pq` is NULL, the routine writes a message to the log with `$LOG_FAO`, whatever `opts` says,
 and returns `STS$K_FATAL`. An absent item with no default gives `STS$K_ERROR`. That answer is a
 normal result of a probe, and from Version 1.7.0 it is never written to the log, with `CLI$M_OPSIGNAL`
 or without it; before, every probe of an absent item logged an error. The empty value of a present
@@ -6790,7 +6804,7 @@ None.
 **Description**
 
 Writes the verbs, their sub-verbs, parameters (with type), keywords (with `val` in hexadecimal) and
-qualifiers to the log with `$LOG (STS$K_INFO, ...)`. It is meant for debugging a grammar. At level 0
+qualifiers to the log with `$LOG_FAO (STS$K_INFO, ...)`. It is meant for debugging a grammar. At level 0
 the line of a verb reads `Show verb 'NAME' :`; at a deeper level it is the name, indented by two
 spaces per level. The sub-verb table is listed once, one level deeper than its parent; the level of
 the caller is not changed, so the verbs that follow a container verb in the same table are written
@@ -6871,7 +6885,7 @@ None.
 **Description**
 
 Writes the verb list and each parameter (`Pn`) and qualifier value of the context to the log with
-`$LOG (STS$K_INFO, ...)`. It is for debugging.
+`$LOG_FAO (STS$K_INFO, ...)`. It is for debugging.
 
 **Condition Values Returned**
 
@@ -7245,7 +7259,7 @@ By type:
 
 The identifier must be 0 to 4095 and the type 0 to 15; otherwise nothing fits its bits and the
 call fails (the identifier used to be silently masked). The routine checks that the header `len`
-fits in the buffer. It does not write the signature. It writes a message to the log with `$LOG`
+fits in the buffer. It does not write the signature. It writes a message to the log with `$LOG_FAO`
 for each error, whatever the options are.
 
 **Condition Values Returned**
@@ -7420,7 +7434,7 @@ None.
 **Description**
 
 Writes one line for the header (`PDU [len=..., csr=..., seq=...]`) and one for each record to the
-log with `$LOG (STS$K_INFO, ...)`. The record line shows the index, the tag word, the identifier and the
+log with `$LOG_FAO (STS$K_INFO, ...)`. The record line shows the index, the tag word, the identifier and the
 type, the length, and the record header and the value in hexadecimal. A value longer than 64 octets
 is listed in chunks of 64 octets, the continuation lines starting with `+offset`, so a long value
 cannot overflow the buffer (before Version 1.7.0 a value of 256 octets or more wrote one byte past

@@ -1,6 +1,6 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-34ECO13"
-#define	__REV__		"1.34.13"
+#define	__IDENT__	"V.01-34ECO14"
+#define	__REV__		"1.34.14"
 
 
 /*
@@ -141,6 +141,7 @@
 **				a process registers s_util$tid_reset() with pthread_atfork(), which clears the cached id in the child
 **				(TheWorks 49-67: a BATCH job child logged batchd's pid).  spaces[] of __util$trace() has room for the NUL of
 **				its literal (GCC 15 -Wunterminated-string-initialization, MSYS2 CI; TheWorks 49-69).
+**	 4-DEC-2026	RRL	V.01-34ECO14 : 1.9.11: the messages of __util$deflog() and __util$rotatelogfile() are $LOG_FAO, not bare $LOG (TheWorks 49-89).
 */
 
 
@@ -2586,7 +2587,7 @@ int	fd = -1;
 		return	STS$K_SUCCESS;
 
 	if ( 0 > (fd = s_logopen(logfile)) )
-		return	$LOG(STS$K_ERROR, "Error opening log file '%s', errno = %d.", logfile, errno);
+		return	$LOG_FAO(STS$K_ERROR, "Error opening log file '!AZ', errno = !SL.", logfile, errno);
 
 	lseek(fd, 0L, SEEK_END);
 
@@ -2609,7 +2610,7 @@ int	fd = -1;
 	dup2(fd, STDOUT_FILENO);
 
 
-	return $LOG(STS$K_SUCCESS, "Log file '%s' has been opened.", logfile);
+	return $LOG_FAO(STS$K_SUCCESS, "Log file '!AZ' has been opened.", logfile);
 }
 
 
@@ -2674,17 +2675,17 @@ int	status;
 		return	STS$K_SUCCESS;
 
 	if ( 0 > (status = lseek (g_logoutput, 0, SEEK_CUR)) )
-		return	$LOG(STS$K_ERROR, "lseek() -> %d", errno);
+		return	$LOG_FAO(STS$K_ERROR, "lseek() -> !SL", errno);
 
 	if ( status < (int) limit )
 		return	STS$K_SUCCESS;
 
 	if ( 0 > (status = lseek(g_logoutput, 0L, SEEK_SET)) )
-		$LOG(STS$K_ERROR, "fseek() -> %d", errno);
+		$LOG_FAO(STS$K_ERROR, "fseek() -> !SL", errno);
 
 #ifndef	_WIN32
 	if ( 0  > (ftruncate(g_logoutput, status )) )
-		$LOG(STS$K_ERROR, "ftruncate(%d, %d) -> %d", g_logoutput, status, errno);
+		$LOG_FAO(STS$K_ERROR, "ftruncate(!SL, !SL) -> !SL", g_logoutput, status, errno);
 #endif
 
 
@@ -2729,13 +2730,13 @@ char		l_old [sizeof(s_logpath) + 8], l_new [sizeof(s_logpath) + 8];
 int		l_fd, l_sts = STS$K_SUCCESS;
 
 	if ( a_keep > 99 )
-		return	$LOG(STS$K_ERROR, "Log rotation: keep %u is out of 0...99", a_keep);
+		return	$LOG_FAO(STS$K_ERROR, "Log rotation: keep !UL is out of 0...99", a_keep);
 
 	if ( !a_limit || !s_logpathlen || (g_logoutput <= STDERR_FILENO) )
 		return	STS$K_SUCCESS;
 
 	if ( 0 > fstat(g_logoutput, &l_st) )
-		return	$LOG(STS$K_ERROR, "Log rotation: fstat(%d) -> %d", g_logoutput, errno);
+		return	$LOG_FAO(STS$K_ERROR, "Log rotation: fstat(!SL) -> !SL", g_logoutput, errno);
 
 	if ( (size_t) l_st.st_size < a_limit )
 		return	STS$K_SUCCESS;
@@ -2752,8 +2753,8 @@ int		l_fd, l_sts = STS$K_SUCCESS;
 #else
 		if ( 0 > ftruncate(g_logoutput, 0) )
 #endif
-			l_sts = $LOG(STS$K_ERROR, "Log rotation: ftruncate(%d, 0) -> %d", g_logoutput, errno);
-		else	$LOG(STS$K_INFO, "Log file '%s' has been truncated at %llu octets.", s_logpath,
+			l_sts = $LOG_FAO(STS$K_ERROR, "Log rotation: ftruncate(!SL, 0) -> !SL", g_logoutput, errno);
+		else	$LOG_FAO(STS$K_INFO, "Log file '!AZ' has been truncated at !UQ octets.", s_logpath,
 				(unsigned long long) l_st.st_size);
 
 		$LOGROT_RELEASE();
@@ -2772,7 +2773,7 @@ int		l_fd, l_sts = STS$K_SUCCESS;
 		remove(l_new);
 #endif
 		if ( (0 > rename(l_old, l_new)) && (ENOENT != errno) )
-			$LOG(STS$K_WARN, "Log rotation: rename('%s', '%s') -> %d", l_old, l_new, errno);
+			$LOG_FAO(STS$K_WARN, "Log rotation: rename('!AZ', '!AZ') -> !SL", l_old, l_new, errno);
 		}
 
 	snprintf(l_new, sizeof(l_new), "%s.1", s_logpath);
@@ -2782,7 +2783,7 @@ int		l_fd, l_sts = STS$K_SUCCESS;
 
 	if ( 0 > rename(s_logpath, l_new) )
 		{
-		l_sts = $LOG(STS$K_ERROR, "Log rotation: rename('%s', '%s') -> %d", s_logpath, l_new, errno);
+		l_sts = $LOG_FAO(STS$K_ERROR, "Log rotation: rename('!AZ', '!AZ') -> !SL", s_logpath, l_new, errno);
 		$LOGROT_RELEASE();
 
 		return	l_sts;
@@ -2793,7 +2794,7 @@ int		l_fd, l_sts = STS$K_SUCCESS;
 	 */
 	if ( 0 > (l_fd = s_logopen(s_logpath)) )
 		{
-		l_sts = $LOG(STS$K_ERROR, "Log rotation: open('%s') -> %d, logging goes on into '%s'", s_logpath, errno, l_new);
+		l_sts = $LOG_FAO(STS$K_ERROR, "Log rotation: open('!AZ') -> !SL, logging goes on into '!AZ'", s_logpath, errno, l_new);
 		$LOGROT_RELEASE();
 
 		return	l_sts;
@@ -2801,7 +2802,7 @@ int		l_fd, l_sts = STS$K_SUCCESS;
 
 	if ( 0 > dup2(l_fd, g_logoutput) )
 		{
-		l_sts = $LOG(STS$K_ERROR, "Log rotation: dup2(%d, %d) -> %d, logging goes on into '%s'", l_fd, g_logoutput, errno, l_new);
+		l_sts = $LOG_FAO(STS$K_ERROR, "Log rotation: dup2(!SL, !SL) -> !SL, logging goes on into '!AZ'", l_fd, g_logoutput, errno, l_new);
 		close (l_fd);
 		$LOGROT_RELEASE();
 
@@ -2814,7 +2815,7 @@ int		l_fd, l_sts = STS$K_SUCCESS;
 
 	$LOGROT_RELEASE();
 
-	return	$LOG(STS$K_INFO, "Log file '%s' has been rotated at %llu octets, the previous one is '%s'.", s_logpath,
+	return	$LOG_FAO(STS$K_INFO, "Log file '!AZ' has been rotated at !UQ octets, the previous one is '!AZ'.", s_logpath,
 			(unsigned long long) l_st.st_size, l_new);
 }
 
