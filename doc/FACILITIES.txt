@@ -37,6 +37,7 @@
 0x07F1	TFAC		StarLet tests		tests/test_putmsg_fao.c		tests only
 0x0801	BATCH		BATCH			src/batchmsg.h
 0x0802	YADNSPXY	yaDNSPxy		include/yadnspxy.h		was 0x0120 (a collision with RTR) up to yadnspxy.h X-01-12, 21-NOV-2026
+0x0803	SWD		NaPi-n-LAN96xx/swd	swd/include/swddef.h		switch daemon (LAN969x over PCIe); taken 06-DEC-2026
 0x0900	VNAC		yaVNA			src/msgcat.h			crypto core
 0x0901	VNAW		yaVNA			src/msgcat.h			wire
 0x0902	VNAD		yaVNA			src/msgcat.h			data plane
