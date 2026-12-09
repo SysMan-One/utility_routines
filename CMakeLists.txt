@@ -314,13 +314,36 @@
 #					utility_routines.c V.01-34ECO14: the messages that went through the bare $LOG (printf
 #					directives) go through $LOG_FAO; the hex values of avproto are upper case, the former %#x ones zero-filled.
 #					The programmer's guides en/ru: the header brought to 1.9.11.
+#		 7-DEC-2026	RRL	VERSION -> 1.10.0 (TheWorks 50-3, stages 0 and 1). utility_routines.c V.01-35: the failed
+#					writes of the log are counted and summarised (%UTILS-W-LOGWRERR), a cut record is always
+#					marked; the log ring, opt-in (__util$logring_init/end, __util$logdrain, __util$logflush,
+#					__util$logfd, __util$logstat).  tests/test_logring.c (POSIX), and test_logring_tsan with the
+#					library sources built under ThreadSanitizer.  The manuals en/ru: the log ring.
+#		 7-DEC-2026	RRL	1.10.0 (cont.): the review of the log ring - utility_routines.c V.01-35 (cont.),
+#					tests/test_logring.c: dup2() over the descriptor, a non-blocking pipe, a torn line,
+#					the summary order, fork(), ERROR waits of several threads, the longest loss record.
+#		 7-DEC-2026	RRL	1.10.0 (cont.): synchronous ERROR/FATAL, the crash dump (LOGCRASH), STARLET_LOGRING=OFF,
+#					datagram sockets; tests/test_logring.c: the crash cases (SIGSEGV, abort(), abort() while
+#					threads log, a stack overflow), a datagram socket, a record in part then dup2().
+#		 8-DEC-2026	RRL	1.10.0 (cont.): the crash handling made simple (the owner's decision): the dump only on
+#					a fatal path, __util$logcrash() for the program's own handlers, the ring closed after a dump;
+#					tests: the default action of each fatal signal against the same run without the ring, a handler
+#					of the program (no dump), __util$logcrash() then _exit(), logring_end() during a dump.
+#		 8-DEC-2026	RRL	1.10.0 (cont.): the sixth review - tests/test_logring_dgfail.c (send() wrapped: one datagram
+#					refused, only that record lost), a short PAD in the dump, exit handlers, FATAL with one limit.
+#		 8-DEC-2026	RRL	1.10.0 (cont.): the seventh review - the exit flush which runs out of time is counted;
+#					tests/test_logring.c.
+#		 9-DEC-2026	RRL	1.10.0 (cont.): the eighth review - exit() from a signal handler inside a log call is not
+#					supported (the test of it removed); flush with failed writes (LOGWRERR); the read end of a
+#					pipe as the log descriptor; tests/test_logring_dgfail.c added to git.
+#		 9-DEC-2026	RRL	1.10.0 (cont.): the ninth review - the names in LOGLOST only cut (no CRC, no '~').
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.9.11 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.10.0 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.
@@ -439,6 +462,10 @@ if (BUILD_TESTING)
 	if (NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 		list (APPEND STARLET_TESTS queue_mt)
 	endif()
+	# 1.10.0: the log ring (TheWorks 50-3) - POSIX only (no ring on Windows)
+	if (NOT WIN32 AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+		list (APPEND STARLET_TESTS logring)
+	endif()
 
 	if (NOT WIN32)
 		find_package (Threads REQUIRED)
@@ -463,6 +490,13 @@ if (BUILD_TESTING)
 		target_link_libraries (test_readconfig "-Wl,--wrap=fopen,--wrap=fopen64")	# fopen64: 32-bit with _FILE_OFFSET_BITS=64 (1.9.7)
 	endif()
 
+	# 1.10.0: the log ring and a datagram refused (send() wrapped by GNU ld --wrap) - Linux
+	if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+		add_executable (test_logring_dgfail tests/test_logring_dgfail.c)
+		target_link_libraries (test_logring_dgfail starlet Threads::Threads "-Wl,--wrap=send")
+		add_test (NAME logring_dgfail COMMAND test_logring_dgfail)
+	endif()
+
 	# 1.9.2: queue_mt once more under ThreadSanitizer, which must report nothing (any report fails the test).  Only where a
 	# program built with -fsanitize=thread runs here, not in a cross build (TSan under qemu-user
 	# fails to set up its memory: ppc64el, 1.9.7), and not in a build that is sanitized already (one runtime only)
@@ -482,6 +516,14 @@ if (BUILD_TESTING)
 			target_link_libraries (test_queue_mt_tsan starlet Threads::Threads -fsanitize=thread)
 			add_test (NAME queue_mt_tsan COMMAND test_queue_mt_tsan)
 			set_tests_properties (queue_mt_tsan PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1:exitcode=66")
+
+			# 1.10.0: the log ring under ThreadSanitizer - the library sources are built into the test with -fsanitize=thread,
+			# so the ring's own locking is checked too (the starlet library of this build is not instrumented)
+			add_executable (test_logring_tsan tests/test_logring.c ${SRC_LIST})
+			target_compile_options (test_logring_tsan PRIVATE -fsanitize=thread -g)
+			target_link_libraries (test_logring_tsan Threads::Threads -fsanitize=thread)
+			add_test (NAME logring_tsan COMMAND test_logring_tsan)
+			set_tests_properties (logring_tsan PROPERTIES ENVIRONMENT "TSAN_OPTIONS=halt_on_error=1:exitcode=66;STARLET_LOGRING_QUICK=1")
 		endif()
 	endif()
 

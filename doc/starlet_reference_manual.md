@@ -3,10 +3,10 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.9.11
+    Software Version:   STARLET Version 1.10.0
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
-    Date:               4-DEC-2026
+    Date:               7-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -50,6 +50,67 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.10.0
+
+Version 1.10.0 changes the log output of `utility_routines` (TheWorks 50-3, stages 0 and 1). Stage 0
+applies to every program. Stage 1, the log ring, is opt-in: a program that never calls
+`__util$logring_init()` logs as before, one `write()` per record, and the time comes from the coarse
+clock.
+
+- **A failed write is counted and reported (stage 0, every program).** If the `write()` of a log
+  record fails, or is short and then fails, the record is counted: how many records, how many octets,
+  the first and the last `errno`, the first and the last time. After the next record that is written in
+  full, one summary record goes to the log:
+  `%UTILS-W-LOGWRERR, <n> record(s) (<o> octets) were not written to the log, errno <e1> first, <e2> last, from <time> to <time>`
+  (with the ring on, `, seq <a>..<b>` follows). A short write is continued; `EINTR` is repeated.
+  Before, an error of `write()` was ignored without a trace.
+- **A record that was cut always shows it (stage 0).** A record cut to fit its buffer now ends with a
+  mark: ` [FAO BUFOVF]` for `$LOG_FAO` and `$PUTMSG_FAO`, ` [BUFOVF]` for `$LOG`, `$PUTMSG`, `$TRACE`
+  and `__util$out()`. The buffers of `__util$out()` and of the trace are 1024 octets, the others
+  2048, the line feed included. The ` [FAO BUFOVF]` mark is also written when only the envelope and
+  the body did not fit; up to 1.9.11 that case had no mark. `__util$out()` no longer writes the zero
+  octet of `vsnprintf()` into a cut line.
+- **The log ring (stage 1).** New routines `__util$logring_init()`, `__util$logring_end()`,
+  `__util$logdrain()`, `__util$logflush()`, `__util$logfd()`, `__util$logstat()`, `__util$logcrash()` and `__util$logring_thread()`, the type
+  `UTIL$LOGSTAT`, the flags `UTIL$M_LOGRING_SEQ` and `UTIL$M_LOGRING_USEC`, and the condition values
+  `UTIL$_LOGLOST`, `UTIL$_LOGWRERR`, `UTIL$_LOGTMO`, `UTIL$_LOGACTIVE`, `UTIL$_LOGNOTSUP`,
+  `UTIL$_LOGOFF`, `UTIL$_LOGCRASH` and `UTIL$_LOGCLOSED` (Section 2.2 and Appendix A). With the ring on, a log record is formatted at the call into a ring in
+  memory and written out by the loop of the program, so a slow or stuck reader of the log (journald, a
+  terminal, a pipe) no longer blocks the caller. The test is `tests/test_logring.c` (and
+  `test_logring_tsan`, the same under ThreadSanitizer).
+- **`ERROR` and `FATAL` records are synchronous with the ring on.** The record goes into the ring,
+  and the caller waits until everything up to it, the record itself included, is written. When the
+  call returns, the lines before the error and the error line are in the log. `WARNING`, `INFO` and `SUCCESS` stay in
+  the ring. This replaces the earlier rule that `ERROR` and `FATAL` records wait for room in the ring.
+- **The crash dump.** `__util$logring_init()` installs handlers for `SIGSEGV`, `SIGBUS`, `SIGILL`,
+  `SIGFPE` and `SIGABRT`. The dump happens only on a truly fatal path: the action of the program for
+  the signal is the default one (or `SIG_IGN` for a real fault from the kernel), or the signal is
+  `SIGABRT` and the program has no handler for it. Then the records still in the ring are written to
+  the log, then the line `%UTILS-F-LOGCRASH`, then the default action: the core dump and the exit
+  status are the same as without the ring. A `SIG_IGN` signal that is not a real fault (`kill()`,
+  `raise()`) stays ignored.
+- **A handler of the program.** If the program has its own handler for the signal, the library calls
+  it plainly, with the original `siginfo` and context, and makes no dump. A program with its own
+  fatal-signal handler gets the same dump by calling the new routine `__util$logcrash()` in its
+  handler, before `_exit()` or `abort()`; this is also the way for an `_exit()` path. A `SIGABRT`
+  handler that only logs and returns is not enough: `abort()` then ends the process and the ring is
+  lost. In a sanitizer build the sanitizer owns the handler of `SIGSEGV`, `SIGBUS` and `SIGFPE`, so
+  there is no dump for them (`SIGABRT` still dumps).
+- **The ring is closed after a dump.** From then on every log call writes synchronously;
+  `__util$logdrain()` and `__util$logflush()` do nothing and return the new value
+  `UTIL$_LOGCLOSED`; `__util$logstat()` shows the counters as they were, plus the fields `closed`,
+  `dumped` and `dumpoctets`. On a pipe, a terminal or a socket the dump does not wait past *exitms*.
+  The new routine `__util$logring_thread()` gives a thread an alternate stack, so that a
+  stack overflow in it is dumped too.
+- **`STARLET_LOGRING=OFF`.** The environment variable keeps the log synchronous for debugging:
+  `__util$logring_init()` then returns the new value `UTIL$_LOGOFF`.
+- **The ring holds finished text lines.** The prefix is made when the record is stored, not when it is
+  written out. `UTIL$LOGSTAT` has two new fields, `ringfail` and `ringfailoctets`, and a field
+  `internal` (a count that was clamped; it should stay 0).
+- **A torn line is ended, and a child does not repeat (stage 0).** When a record went out in part
+  and then the write failed, a line feed ends that line before the next record written. The child of a
+  `fork()` forgets the failed writes of the parent, so the parent's `LOGWRERR` is not written twice.
 
 ## Changes in Version 1.9.11
 
@@ -490,7 +551,11 @@ The library is meant for programs of several threads. What holds:
   `__util$rotatelogfile()` change the descriptor that every thread writes to. Call
   `__util$deflog()` or `__util$setlogfd()` at start-up, before the threads are started.
   `__util$rotatelogfile()` is safe to call from a thread while others log; only one thread rotates
-  at a time and the others return at once.
+  at a time and the others return at once. With the log ring on (1.10.0), `__util$setlogfd()` and
+  `__util$deflog()` take the output lock of the ring, so they wait for a write that is in progress;
+  what waits in the ring goes to the old descriptor first (within the exit limit), the rest to the new
+  one. Still call them at start-up if you can. A `dup2()` over the log descriptor, made by the program,
+  is seen by the ring at the next write.
 - **The message catalogue.** `__util$inimsg()` is thread-safe from 1.7.0: registrations are
   serialised, and the list is published only when a descriptor is complete, so a concurrent
   `__util$getmsg()` sees the old list or the new one. Registering at start-up is still the tidy
@@ -904,7 +969,7 @@ If the record is not found, the default text is written instead:
 `%NONAME-<S>-NOMSG, Message number: <hex> [fac: ..., sev: ..., msgno: ...]`, with the severity
 letter of *sts*. The line begins with the percent sign, like every other line of the form.
 
-A record of more than 2047 octets is cut. The routine returns *sts*, so a function may end with
+A record of more than 2047 octets is cut, and the mark ` [BUFOVF]` is put at its end. The routine returns *sts*, so a function may end with
 `return $PUTMSG(...)`. It is the routine that `$PUTMSG()` calls in a release build.
 
 **Condition Values Returned**
@@ -983,7 +1048,8 @@ directives in the control string is safe: formatting stops where the parameters 
 If the formatting of the text fails (a bad directive, too few parameters, a cut field or output), the
 record is still written, with the marker ` [FAO BADDIR]`, ` [FAO NOPRM]`, ` [FAO FLDOVF]`,
 ` [FAO BUFOVF]` or ` [FAO 0x...]` after the text, as `__util$log_fao()` does; the return value is
-not changed. The same holds for `__util$putmsgd_fao()`.
+not changed. A text cut to the buffer ends with ` [FAO BUFOVF]` also when only the envelope and the
+body did not fit (up to 1.9.11 that case had no mark). The same holds for `__util$putmsgd_fao()`.
 
 Call it through `$PUTMSG_FAO()`, which casts the parameters and counts them.
 
@@ -1124,7 +1190,36 @@ envelope `%FACILITY-S:` and the text:
 | `__util$dumphex()` | `[routine:line] Dump of N octets follows:` and the lines of the dump |
 
 A record ends with a line feed and is written by one `write()`. The record is limited to 2047 octets
-(1023 for `__util$trace()`); a longer one is cut. An error of the `write()` is ignored.
+(1023 for `__util$trace()`); a longer one is cut.
+
+**A cut record is marked.** A record that was cut to fit its buffer always carries a mark at its end:
+` [FAO BUFOVF]` for `__util$log_fao()`, `__util$putmsg_fao()` and the routines of the same kind, and
+` [BUFOVF]` for `__util$log()`, `__util$putmsg()`, `__util$trace()` and `__util$out()`. The buffers of
+`__util$out()` and of the trace are 1024 octets, the others 2048, the line feed included. The
+` [FAO BUFOVF]` mark is written also when only the envelope and the body did not fit (up to 1.9.11 that
+case was not marked).
+
+**A failed write is counted.** From 1.10.0, in every program, a record whose `write()` fails is not
+lost without a trace. A short write is continued and `EINTR` is repeated. If the write still fails, the
+record is counted: how many records, how many octets, the first and the last `errno`, the first and the
+last time. After the next record that is written in full, one summary record is written:
+
+```
+%UTILS-W-LOGWRERR, <n> record(s) (<o> octets) were not written to the log, errno <e1> first, <e2> last, from <time> to <time>
+```
+
+With the log ring on, `, seq <a>..<b>` is added. `__util$logstat()` gives the counters.
+
+If a record was written in part and then the write failed (the disk is full, the file size limit),
+the line has no end. Before the next record that is written, whatever it is (the ring on or off), the
+line is ended with a line feed. The summary follows as before. With the ring on, the summary is put
+into the ring as an ordinary record, so its sequence number is in order with the others; it is built
+only after a write has succeeded. After `fork()` the child forgets the failed-write counts of the
+parent (it does not repeat the parent's summary), with the ring on or off.
+
+**The log ring.** By default every record is written by its own `write()`, so a slow reader of the log
+(a terminal, a pipe, journald) blocks the program. A program with an event loop can turn the log ring
+on; see "The Log Ring" below.
 
 ---
 
@@ -1472,7 +1567,9 @@ unsigned	__util$out	(char *fmt, ...);
 **Description**
 
 Writes the formatted text and a line feed, with no prefix and no envelope: for a banner, a table, a
-help text. The line is cut at 1023 octets. The result of the `write()` is not tested.
+help text. The line is cut at 1023 octets, and the mark ` [BUFOVF]` is put at the end of a cut line (the
+zero octet of `vsnprintf()` is no longer written into it). A failed `write()` is counted as for the
+log records (Section 2.2). With the log ring on, the line goes through the ring like a record.
 
 **Condition Values Returned**
 
@@ -1744,7 +1841,7 @@ None (`void`).
 Writes `prefix [mod\func:line]`, then pads with spaces to column 72 so that the texts of the records
 line up, then the text. With a null *mod* the form is `[func:line]`. When *mod* is not null the
 module and the routine are separated by one backslash, `[mod\func:line]`, as in the other
-routines (1.6.11 wrote two). The record is cut at 1023 octets. Normally called through
+routines (1.6.11 wrote two). The record is cut at 1023 octets, and the mark ` [BUFOVF]` is put at the end of a cut record. Normally called through
 `$TRACE()` and `$IFTRACE()`.
 
 **Condition Values Returned**
@@ -1852,6 +1949,767 @@ Calls `__util$dumphex()` with the name of the current routine and the line.
 unsigned char l_hdr [24];
 
 $DUMPHEX(l_hdr, sizeof(l_hdr));
+```
+
+---
+
+## The Log Ring -- Overview
+
+**Why.** By default each log record is written by one `write()`. If the reader of the log is slow or
+stuck (journald, a terminal, a pipe that nobody empties), that `write()` waits, and a program with
+one thread and an event loop stops with it. The log ring takes the `write()` out of the caller.
+
+**What it does.** The ring is opt-in. A program that never calls `__util$logring_init()` logs exactly
+as before: one `write()` per record, and the time comes from the coarse clock. After
+`__util$logring_init()`, the routines `$LOG`, `$LOG_FAO`, `$PUTMSG`, `$PUTMSG_FAO`, `$TRACE`,
+`$DUMPHEX` and `__util$out()` format the text of the record at the call into a ring in memory. There is
+no write() in the caller (only a wait for the lock of the ring, when another thread holds it, costs a system
+call - a futex). The loop of the program writes the ring out:
+
+- `__util$logfd()` gives the log descriptor and says whether records wait. If they do, the loop asks
+  `POLLOUT` on that descriptor.
+- `__util$logdrain()` writes what can go out without blocking. Call it on every turn of the loop.
+- `__util$logflush()` writes everything out, waiting at most the given time. Call it before the
+  program writes to the log descriptor by other means, and before it ends.
+
+**The time and the number.** The time of a record is `CLOCK_REALTIME` at the call (the time of the
+event), shown in milliseconds as before. The prefix `DD-MM-YYYY HH:MM:SS.mmm <tid> ` (with the flags,
+also `#<seq>` or microseconds) is built from that time when the record is stored. The ring holds each
+record as the finished text line, prefix included. The write-out only copies. Every record has a 64-bit sequence number, one for the process; it goes on
+across `__util$logring_init()` and `__util$logring_end()`. The number is not printed unless
+`UTIL$M_LOGRING_SEQ` is given.
+
+| Flag | Meaning |
+|---|---|
+| `UTIL$M_LOGRING_SEQ` (1) | Print `#<seq> ` after the thread number |
+| `UTIL$M_LOGRING_USEC` (2) | Print 6 digits of the fraction (microseconds) instead of 3 |
+
+With the flags 0 the format is exactly that of today.
+
+**How a descriptor is written.** The routine never sets `O_NONBLOCK` on the descriptor it inherited,
+because that would change the open file of other programs too. For a socket it uses
+`send(MSG_DONTWAIT)`. For a pipe, a FIFO, a terminal or another device on Linux it writes through a
+non-blocking descriptor of its own, a new open file description made from `/proc/self/fd/<n>`. On
+other systems it waits for `POLLOUT` and then writes. A regular file is simply written. A datagram
+or seqpacket socket (the sockets of syslog and journald) gets one record per `send()`; a record
+the socket refuses (for example `EMSGSIZE`) is counted as not written, the records after it are
+still sent. A partial write is resumed by the next call.
+
+A pipe, a FIFO, a terminal or another device is always written in pieces of at most `PIPE_BUF` octets,
+cut at the end of a record. This is so also when somebody else has set `O_NONBLOCK` on it. So another
+writer of the same pipe never lands inside a record. The one exception is a record longer than
+`PIPE_BUF`; it happens only where `PIPE_BUF` is small (for example 512 on macOS).
+
+**The descriptor is checked before every write.** The ring looks at what is behind the log
+descriptor: the device, the inode, the file type and the non-blocking mode. If the program has put
+another object there by `dup2()`, or by `close()` and `open()` into the same number, the ring sees it
+at the next write. This is so for every kind of descriptor (file, socket, pipe, terminal). The
+program does not need to call `__util$setlogfd()` again. A change of the non-blocking mode alone is
+the same object: a record which went out in part goes on there, it is not sent again. If a record went out only in part and the
+object behind the descriptor changes meanwhile, the new object gets that record whole (the old one
+keeps a torn line). The record is counted once.
+
+**A torn line.** When a record went out in part, the line is ended by a `"\n"` in the same write as
+the next record (in synchronous mode, one `writev()`). The same is done before the `LOGLOST` line
+that `__util$logring_end()` writes.
+
+**When the ring is full.**
+
+- Any record that does not fit is not accepted. It is counted. (`ERROR` and `FATAL` records are
+  written synchronously; see "`ERROR` and `FATAL` records" below. When they go into the ring after a
+  wait that ran out of time, they are counted as lost in the same way.)
+- When there is room again, a loss record is put into the log at the gap:
+
+```
+%UTILS-W-LOGLOST, <n> record(s) (<o> octets) not accepted, the log ring was full: seq <first>..<last>, <time>..<time>: <FAC-MNEMONIC count>, ... others <n>
+```
+
+  It lists the 8 most frequent kinds of lost records, then `others <n>`, so its counts always add up to
+  *n*. A name longer than 63 octets is simply cut to that width; two long names with the same
+  first 63 octets may then look the same in the list: one line, or two lines with equal text (the counts still add up). The loss record is never cut: it has
+  room for all of this. For a `$LOG` record the kind is
+  `FAC-S` (the facility and the letter of the severity); for a `$PUTMSG` record it is `FAC-MNEMONIC`,
+  the facility and the mnemonic of the message. The loss record is never dropped: it waits for room and goes in
+  before any later record. Ordinary records leave room free for it. A margin of 1/8 of the ring keeps
+  the ring from writing a loss record for every dropped record.
+- A `FATAL` record, and `exit()`, write everything out synchronously, within *exitms*.
+
+**`ERROR` and `FATAL` records.** With the ring on, these records are synchronous. The record goes
+into the ring, and the caller waits, by the clock, until everything up to it, the record itself
+included, is written. When the call returns, everything before the error and the error line are in
+the log. Each write-out goes only up to the end of the ring that it saw at its start, so threads
+that keep logging do not hold an `ERROR` or a drain. `WARNING`, `INFO` and `SUCCESS` records stay
+in the ring. If the descriptor does not take the data, the caller waits for it, at most *waitms*
+(*exitms* for `FATAL`). If a wait ran out of
+time, the next `ERROR` and `FATAL` records do not wait again until the reader has taken something.
+They go into the ring like the other records, or are counted as lost when it is full. So the program
+is not stalled again and again.
+
+**Threads.** Any thread may log. The records of all threads go into the ring under a lock, so the
+order in the ring is the order of the sequence numbers. The output is done by whoever calls
+`__util$logdrain()` or `__util$logflush()` (one at a time) and by an `ERROR` or `FATAL` record
+(see above). An `ERROR` or `FATAL` record that waits (and `__util$logflush()`, and the flush at
+exit) does not hold the output lock while it waits. The lock is held only while writing what can go
+out without blocking. So `__util$logdrain()` returns at once when another thread is writing the ring
+out (the pending count stays), and `__util$logstat()` takes only the input lock and never waits for
+a write-out.
+
+The output side is held by one thread at a time. The lock is a plain mutex; next to it the library
+keeps the key of the owner thread. A handler of the program that logs while the output is held by the
+thread it interrupted (it interrupted the library's own write-out) writes synchronously instead of
+waiting for itself. `siglongjmp()` out of the library (out of a handler that interrupted a log call)
+is not supported: the output mutex would stay held, and `fork()`, `__util$logdrain()` and
+`__util$logring_end()` may then block. `exit()` from a signal handler that interrupted a log call is not supported either (`exit()` is not
+async-signal-safe, and its exit handler takes the same locks): leave such a handler by `_exit()`; for a fatal
+signal call `__util$logcrash()` before it.
+
+What can still block, and for how long: `__util$setlogfd()` and `__util$deflog()` with the ring on
+flush first, up to the exit limit; `__util$logflush()` and `__util$logring_end()` up to their time
+limit; `fork()` and the other calls wait at most for one write-out in progress. That write-out does
+not block, except on a system without `/proc` (not Linux), where a write to a terminal after
+`POLLOUT` may still block when the terminal has less room than the piece.
+
+**`fork()`.** The child drops what the parent had in the ring and logs synchronously. It also forgets
+the failed-write counts of the parent, so it does not repeat the parent's `%UTILS-W-LOGWRERR`.
+
+**The crash dump.** `__util$logring_init()` installs handlers for `SIGSEGV`, `SIGBUS`, `SIGILL`,
+`SIGFPE` and `SIGABRT` (`sigaction()` with `SA_SIGINFO|SA_ONSTACK`; all signals are blocked while
+the handler runs). The handler runs on an alternate stack of 64 KiB. `__util$logring_init()` sets
+this stack for the calling thread, but only if that thread has none: a stack of the program or of a
+sanitizer stays, and the handler runs on it. Any other thread can get such a stack with
+`__util$logring_thread()`. A thread without an alternate stack that overflows its stack gets no
+dump. The handler is async-signal-safe: it takes no lock and calls no `malloc()` and no formatting
+library. On a pipe, a terminal or a socket the dump does not wait past *exitms*. (A `write()` to a
+regular file on a stuck network file system may still block.) A thread is told from the others by a key
+that is valid in a signal handler (the address of a thread-local variable), so threads that never
+logged are told apart on every system. This key and the thread-local storage used by the crash handler
+are safe only when `libstarlet` is linked into the program, not into a shared object loaded by
+`dlopen()`.
+
+**When a dump happens.** Only on a truly fatal path:
+
+- The action of the program for the signal is the default one, or `SIG_IGN` for a real fault from the
+  kernel, or the signal is `SIGABRT` and the program has no handler for it. Then: the records of the
+  ring, the line `%UTILS-F-LOGCRASH`, then the default action. The exit status and the core dump are
+  exactly as without the ring.
+- A `SIG_IGN` signal that is not a real fault (`kill()`, `raise()`) stays ignored.
+- The program has its own handler for the signal: the library calls it plainly, with the original
+  `siginfo` and context (all signals are blocked while it runs; `SA_RESETHAND` of the program is
+  honoured), and makes **no** dump. If it returns, the program goes on.
+
+**A program with its own fatal-signal handler** gets the same dump by calling
+`__util$logcrash()` in its handler, before `_exit()` or `abort()`. This is also the way for an
+`_exit()` path. A `SIGABRT` handler of the program that only logs and returns is not enough: `abort()`
+then ends the process and the ring is lost. Such a handler should call `__util$logcrash()`.
+
+**Sanitizer builds.** The sanitizer has its own `SIGSEGV`, `SIGBUS` and `SIGFPE` handler. For the ring
+it is a handler of the program, so in a sanitizer build there is no dump for these signals. `SIGABRT`
+still dumps. Sanitizer builds are test builds.
+
+The dump does this:
+
+1. One thread dumps. Another thread that gets a fatal signal meanwhile waits for the dump to
+   finish (at most *exitms* + 200 ms), then goes on to its action. The same thread again (a fault
+   inside the handler) goes on to its action at once.
+2. It stops the output of the other threads. It waits up to 200 ms for a thread that is writing the
+   ring out to stop.
+3. It writes the rest of the output buffer, and then the committed records of the ring, in order.
+   Each record is checked before it is written (its length, its place in the ring, its body). At the
+   first record that is not sound the dump stops and counts the rest as not complete.
+   A pipe, a FIFO or a terminal is written through a non-blocking descriptor of its own (Linux,
+   `/proc/self/fd/N`) in pieces of at most `PIPE_BUF`. If the descriptor cannot be reopened (no `/proc`,
+   not Linux), the shared log descriptor is set non-blocking for the dump and put back after. The master
+   of a pseudo-terminal (`/dev/ptmx`) is never reopened. A socket gets `send()` with
+   `MSG_DONTWAIT|MSG_NOSIGNAL`. A datagram socket gets one record per datagram, without the `"\n"` of
+   a torn line. `SIGPIPE` is ignored during the dump (a pending `SIGPIPE` is dropped), so the exit
+   status stays the one of the fatal signal. The dump and the `LOGCRASH` line together get
+   *exitms*, so the whole handler takes at most *exitms* + 200 ms.
+4. It writes one line, made by hand:
+   `%UTILS-F-LOGCRASH, signal N: M record(s) (O octets) written from the log ring, K not complete`.
+   `, L not written in time` is added when the time limit cut the dump. *K* is a record that a thread
+   was storing at that moment: it is half stored, it is not written, only counted. The line has a
+   sequence number of its own (printed with `UTIL$M_LOGRING_SEQ`), microseconds with
+   `UTIL$M_LOGRING_USEC`, and the system thread id. The local time comes from the offset of the last
+   prefix that was made, so after a change of daylight saving time it is right once a record was
+   logged after the change.
+5. It sets the default action for the signal, and the signal goes on. A fault of the kernel happens
+   again when the handler returns; `abort()` and the others are raised again. The core dump and the
+   exit status are the same as without the ring.
+
+**The ring is closed for good after a dump.** While the crash handler runs, and after it, the
+records of any thread are written synchronously, with no lock and no wait. This includes a handler
+of the program that logs. `__util$logdrain()` and `__util$logflush()` do nothing and return
+`UTIL$_LOGCLOSED`. `__util$logstat()` shows the counters frozen, with `closed` set to 1 and the
+fields `dumped` and `dumpoctets` (what the dump wrote). `__util$logring_init()` after a dump returns
+`UTIL$_LOGCLOSED`.
+
+`__util$logring_end()` after a dump takes the handlers off, leaves the ring allocated (a crashed
+thread may hold its locks) and returns `UTIL$_LOGCLOSED`. During a dump it waits for it, at most
+*exitms* + 200 ms, and never frees the ring under it; if the dump does not end, it returns
+`UTIL$_LOGTMO`. If a dump and `__util$logring_end()` start at the same time, the one that started
+first wins: when it is the dump, the ring is never freed. Without a dump, `__util$logring_end()` puts back an action only where it is still the crash
+handler (a handler that the program set after `__util$logring_init()` stays), and the alternate stack
+only in the thread that installed it.
+
+What the dump cannot save: `SIGKILL` (`kill -9`), the OOM killer, `_exit()` or `exec` in foreign
+code without a flush, power loss and a kernel panic. In these cases the records still in the ring are
+lost. To limit the loss, call `__util$logdrain()` on every turn of the loop, and call
+`__util$logflush()` before a risky step.
+
+**For debugging.** Do not call `__util$logring_init()`, or set the environment variable
+`STARLET_LOGRING=OFF` (also `0` or `NO`). Then `__util$logring_init()` returns `UTIL$_LOGOFF` (a
+success value, `INFO`) and the log stays synchronous.
+
+**Logging from a signal handler.** With the ring off, a record is one `write()`, and logging from a
+signal handler "worked". With the ring on, a record takes a mutex, and a signal handler can deadlock.
+Check a daemon for logging in signal handlers before you turn the ring on. (A handler that logs
+while the library's own write-out is under it writes synchronously and does not wait for itself, but
+this does not make other locks safe.) The exceptions are the
+crash handler of the library itself and `__util$logcrash()`. They take no lock and call only async-signal-safe functions
+(`write`, `send`, `poll`, `open`, `clock_gettime`, `sigaction`, `raise`). It reads the ring through an atomic commit
+index (a record is committed by an atomic store of the head after its text is written), and it runs
+once.
+
+**Design note: formatting at the call.** The text of a record is made at the call, for good. The
+other way (keep the raw FAO parameters in the ring and format at the output) is dropped, because the
+crash dump needs records that are already text.
+
+**The clocks.** With the ring off, the prefix of a record uses the coarse clock
+(`CLOCK_REALTIME_COARSE`, steps of a few milliseconds). With the ring on, it uses `CLOCK_REALTIME` at
+the call. The times inside `%UTILS-W-LOGWRERR` (the first and the last failure) are taken with the
+same clock as the prefixes of that mode. Records written right after `__util$logring_end()`
+(synchronous again) may show a time a few milliseconds earlier than the last records of the ring,
+because of the coarse clock.
+
+**`STS$M_SYSLOG`.** The record goes through the ring, but its copy for `syslog(3)` is still sent at the
+call. It is a separate channel with its own time; to put it off would only move the same wait into the
+drain.
+
+**`__util$setlogfd()` and `__util$deflog()`.** With the ring on, what waits goes to the old descriptor
+first (within the exit limit) and the rest to the new one. If the program replaces the open file behind
+the log descriptor itself (for example by `dup2()` over it), nothing more is needed: see "The
+descriptor is checked before every write" above.
+
+**Closing the log descriptor.** With the ring on, a pipe, a FIFO or a terminal used as the log is also
+held open by a descriptor of the ring itself (Linux, reopened from `/proc/self/fd`). A program that wants
+the reader to see end of file must call `__util$logring_end()` before it closes the log descriptor.
+`exit()` is fine: everything is closed then.
+
+**A rule for the program.** Anything the program writes to the same descriptor by other means (for
+example `printf()` to the standard output) must be preceded by `__util$logflush()`, or the order
+of the output breaks.
+
+**Not on Windows.** `__util$logring_init()` returns `UTIL$_LOGNOTSUP`; the other routines do nothing.
+
+**An example.** An event loop with the ring:
+
+```c
+__util$logring_init(0, 0, 0, 0);
+for ( ;; )
+	{
+	struct pollfd	l_pfd [N];
+	unsigned	l_pend;
+	int		l_lfd, l_n;
+
+	l_n = fill_my_fds(l_pfd);
+	__util$logfd(&l_lfd, &l_pend);
+	if ( l_pend )
+		{
+		l_pfd[l_n].fd = l_lfd;
+		l_pfd[l_n].events = POLLOUT;
+		l_n++;
+		}
+	poll(l_pfd, l_n, 100);
+	/* ... handle the events; they log with $PUTMSG_FAO as before ... */
+	__util$logdrain(NULL);
+	}
+/* exit(): the atexit handler flushes within the exit limit */
+```
+
+The tests are `tests/test_logring.c` (POSIX) and `test_logring_tsan` (the same under ThreadSanitizer).
+
+---
+
+## UTIL$LOGSTAT -- Log Counters (Structure)
+
+**Format**
+
+```c
+typedef struct util_logstat_t {
+	uint64_t	seq;
+	uint64_t	accepted;
+	uint64_t	written;
+	uint64_t	wroctets;
+	uint64_t	lost;
+	uint64_t	lostoctets;
+	uint64_t	lossrecs;
+	uint64_t	losspend;
+	uint64_t	waits;
+	uint64_t	waitfails;
+	uint64_t	waitmaxns;
+	uint64_t	wrfail;
+	uint64_t	wrfailoctets;
+	uint64_t	wrfailpend;
+	uint64_t	wrsums;
+	uint64_t	ringfail;
+	uint64_t	ringfailoctets;
+	uint64_t	eagain;
+	uint64_t	partial;
+	uint64_t	internal;
+	uint64_t	dumped;
+	uint64_t	dumpoctets;
+	uint64_t	size;
+	uint64_t	used;
+	uint64_t	hiwat;
+	uint64_t	pending;
+	unsigned	active;
+	unsigned	closed;
+	unsigned	flags;
+} UTIL$LOGSTAT;
+```
+
+**Description**
+
+Filled by `__util$logstat()`. The counters of the ring are set to zero by `__util$logring_init()`.
+
+| Field | Meaning |
+|---|---|
+| `seq` | The next sequence number (records accepted and lost so far) |
+| `accepted` | Records put into the ring, the loss records and the failure summaries included |
+| `written` | Records written out in full |
+| `wroctets` | Octets written |
+| `lost` | Records not accepted, the ring was full |
+| `lostoctets` | Their octets, without the prefix |
+| `lossrecs` | Loss records put into the ring |
+| `losspend` | Records lost and not reported yet (the loss record waits) |
+| `waits` | `ERROR` or `FATAL` records that had to wait for the descriptor |
+| `waitfails` | `ERROR` or `FATAL` records whose wait ran out of time |
+| `waitmaxns` | The longest wait, in nanoseconds |
+| `wrfail` | Records not written because `write()` failed. For the whole process: the ring off and the earlier rings too. Records lost (not accepted) are never counted here |
+| `wrfailoctets` | Their octets that were not written |
+| `wrfailpend` | Of them, those not reported yet (the summary waits) |
+| `wrsums` | Write-failure summary records written (for the whole process) |
+| `ringfail` | Records of this ring that were not written: `write()` failed, or they were left when the ring was switched off (`__util$logring_end()`, the exit handler); also counted in `wrfail` and reported by `LOGWRERR` with the next record written |
+| `ringfailoctets` | Their octets that were not written |
+| `eagain` | Writes that would have blocked |
+| `partial` | Partial writes (resumed later) |
+| `internal` | A count that would have gone below zero and was clamped to zero; should stay 0 |
+| `dumped` | Records the crash dump wrote |
+| `dumpoctets` | Their octets |
+| `size` | The ring size, octets |
+| `used` | Octets in the ring now |
+| `hiwat` | The most octets in the ring so far |
+| `pending` | Records not written yet: the ring and the output buffer |
+| `active` | 1 if the ring is on |
+| `closed` | 1 if a crash dump closed the ring: the counters are frozen |
+| `flags` | The `UTIL$M_LOGRING_*` flags |
+
+**The counts add up.** With no output in progress:
+
+```
+accepted = written + ringfail + pending
+```
+
+`lost` (records not accepted) is counted apart and is never in `ringfail` or `wrfail`. `ringfail`
+counts the records of this ring that were accepted and then not written. `wrfail`, `wrfailoctets`,
+`wrfailpend` and `wrsums` are for the whole process (the ring off, and the earlier rings too).
+
+---
+
+## __util$logring_init -- Turn the Log Ring On
+
+**Format**
+
+```c
+unsigned	__util$logring_init	(size_t a_size, unsigned a_flags, unsigned a_exitms, unsigned a_waitms);
+```
+
+**Returns**
+
+`unsigned`: a condition value.
+
+**Arguments**
+
+- *a_size* -- `size_t`; read only; by value. The size of the ring in octets, 64 KiB to 2 GiB. Zero means 1 MiB.
+- *a_flags* -- `unsigned`; read only; by value. `UTIL$M_LOGRING_SEQ`, `UTIL$M_LOGRING_USEC`, ORed, or
+  zero. Zero keeps the format of today exactly.
+- *a_exitms* -- `unsigned`; read only; by value. The time limit in milliseconds for the flush at exit
+  and after a `FATAL` record. Zero means 2000.
+- *a_waitms* -- `unsigned`; read only; by value. How long in milliseconds an `ERROR` record waits for the
+  descriptor (`FATAL` waits up to *a_exitms*). Zero means 1000.
+
+**Description**
+
+Turns the log ring on (see "The Log Ring" above). Call it at start-up. The ring is taken from `malloc()`. The first successful call also registers a
+`pthread_atfork()` handler and an `atexit()` handler, once for the process. The handler of `exit()`
+writes the ring out within *a_exitms*, then turns the ring off. What did not go out in time is counted
+as not written (`ringfail`, `wrfail`), and its `LOGWRERR` summary is written at once if the log takes it,
+else with the next record. What is logged after it (exit handlers registered earlier, destructors, other
+threads) is written synchronously, with times that do not go back before the last ring record. `exit()` from a signal handler that interrupted a log call is
+not supported (see "Threads" above): use `_exit()` there. A `FATAL` record waits for the
+log once, at most *a_exitms* for the record and the flush after it together.
+
+The call also installs the handlers of the crash dump and sets the alternate stack of 64 KiB for the
+calling thread, if that thread has none (see "The Log Ring" above). The counters of the ring are set to zero.
+
+The arguments are checked first: a *size* outside the limits, or a bit of *a_flags* that is not
+known, is `UTIL$S_INVARG`, even when `STARLET_LOGRING` is set.
+
+If the environment variable `STARLET_LOGRING` is `OFF`, `0` or `NO`, the call does nothing else: it
+returns `UTIL$_LOGOFF` and the log stays synchronous.
+
+**Condition Values Returned**
+
+| Value | Meaning |
+|---|---|
+| `STS$K_SUCCESS` | The ring is on |
+| `UTIL$S_INVARG` (0x102) | *a_size* is out of range, or *a_flags* has an unknown bit |
+| `UTIL$_LOGACTIVE` | The ring is on already; nothing is changed |
+| `UTIL$_LOGCLOSED` | A crash dump closed the ring before; it is not turned on again |
+| `UTIL$_LOGNOTSUP` | No log ring on this platform (Windows) |
+| `UTIL$_LOGOFF` | `STARLET_LOGRING=OFF`: the ring is not turned on, the log stays synchronous (a success value, `INFO`) |
+| `STS$K_ERROR` | No memory, or the handlers could not be registered |
+
+**Example**
+
+```c
+l_sts = __util$logring_init(256 * 1024, UTIL$M_LOGRING_SEQ, 0, 0);
+if ( !(1 & l_sts) )
+	$LOG_FAO(STS$K_WARN, "The log ring is off, status !XL", l_sts);
+```
+
+---
+
+## __util$logring_end -- Turn the Log Ring Off
+
+**Format**
+
+```c
+unsigned	__util$logring_end	(unsigned a_ms);
+```
+
+**Returns**
+
+`unsigned`: a condition value.
+
+**Arguments**
+
+- *a_ms* -- `unsigned`; read only; by value. The time limit of the flush in milliseconds. Zero means the exit limit given to `__util$logring_init()`.
+
+**Description**
+
+Writes the ring out within *a_ms*, then the logging is synchronous again: one `write()` per record.
+Before it counts what is left, it tries once more to write what can go out without waiting. It also
+puts back the action of a crash signal, but only where it is still the crash handler (a handler that the
+program set after `__util$logring_init()` stays), and the alternate stack, but only in the thread that
+installed it. The handlers are removed before the ring is freed. During a crash dump the routine waits
+for it (at most *exitms* + 200 ms) and never frees the ring under it; if the dump does not finish
+in time, it returns `UTIL$_LOGTMO`. After a dump, the routine takes the handlers off, leaves the ring
+allocated (a crashed thread may hold its locks) and returns `UTIL$_LOGCLOSED`. If a dump and this
+routine start at the same time, the one that started first wins; when it is the dump, the ring is never freed.
+Without a dump, the
+records that did not go out in time are counted as not written, with `errno` `ETIMEDOUT`; the summary
+`%UTILS-W-LOGWRERR` is written with the next record that goes out. A loss record that did not find
+room is tried once more, without blocking. If it does not go out, it is counted as one record not
+written (`ETIMEDOUT`); the records it reports stay in `lost`. A torn line is ended by a `"\n"` in the
+same write as that loss record. If the ring is off, the routine does
+nothing and returns `STS$K_SUCCESS`. The routine waits up to *a_ms*, but without holding the output
+lock while it waits.
+
+Call it before you close the log descriptor if the log is a pipe, a FIFO or a terminal and the reader
+must see end of file: until then the ring holds its own descriptor on the same object open (Linux).
+`exit()` needs no such call.
+
+**Condition Values Returned**
+
+| Value | Meaning |
+|---|---|
+| `STS$K_SUCCESS` | Everything went out, or the ring was off |
+| `UTIL$_LOGWRERR` | All is out or counted, but a part was counted as not written (a write failed while it waited or in its last pass, also one of an exit handler or another `__util$logring_end()` that switched the ring off meanwhile): see `ringfail` |
+| `UTIL$_LOGTMO` | The time ran out, or the exit handler switched the ring off meanwhile and left records; the records that were left are counted as not written. Also: a crash dump did not finish in time (the ring is not freed) |
+| `UTIL$_LOGCLOSED` | A crash dump closed the ring before; the handlers are taken off, the ring stays allocated |
+
+**Example**
+
+```c
+__util$logring_end(500);	/* back to one write() per record */
+```
+
+---
+
+## __util$logring_thread -- Give the Calling Thread an Alternate Stack for the Crash Dump
+
+**Format**
+
+```c
+unsigned	__util$logring_thread	(void);
+```
+
+**Returns**
+
+`unsigned`: a condition value.
+
+**Arguments**
+
+None.
+
+**Description**
+
+Gives the calling thread an alternate signal stack of 64 KiB, so that a stack overflow in this
+thread is written out by the crash dump of the log ring too. A thread that has an alternate stack
+already (of the program, of a sanitizer) keeps it, and the handler runs on that one. The stack is
+freed when the thread ends. Call it in each thread that may overflow its stack. The thread that
+called `__util$logring_init()` has such a stack already. It may be called before or after
+`__util$logring_init()`; once per thread is enough. A thread without an alternate stack that
+overflows its stack gets no dump.
+
+**Condition Values Returned**
+
+| Value | Meaning |
+|---|---|
+| `STS$K_SUCCESS` | The thread has an alternate stack |
+| `STS$K_ERROR` | No memory, or `sigaltstack()` failed (`errno`) |
+| `UTIL$_LOGNOTSUP` | Windows |
+
+**Example**
+
+```c
+void *worker (void *a_arg)
+{
+	__util$logring_thread();	/* a stack overflow here is dumped too */
+	/* ... */
+}
+```
+
+---
+
+## __util$logdrain -- Write Out the Log Ring Without Blocking
+
+**Format**
+
+```c
+unsigned	__util$logdrain	(unsigned *a_pending);
+```
+
+**Returns**
+
+`unsigned`: a condition value.
+
+**Arguments**
+
+- *a_pending* -- `unsigned *`; write only; by reference. Receives the number of records still
+  waiting: in the ring, in the output buffer, and a loss record not yet put in. May be NULL.
+  Zero after a crash dump.
+
+**Description**
+
+Writes what can go out now without blocking: one pass, up to the end of the ring that it saw at its
+start, so threads that keep logging do not hold it. Call it on every turn of the loop of the program, and when
+`poll()` says `POLLOUT` on the descriptor of `__util$logfd()`. A partial write is resumed by the next
+call. The descriptor is never put into the non-blocking mode (see "The Log Ring" above for how a
+socket, a pipe and a file are written). With the ring off the routine writes nothing and
+*a_pending* is zero. Only one thread writes at a time: when another thread is writing the ring out,
+the routine returns at once, and the pending count stays. After a crash dump the ring is closed: the
+routine does nothing and returns `UTIL$_LOGCLOSED`. Do not call it from a signal handler.
+
+**Condition Values Returned**
+
+| Value | Meaning |
+|---|---|
+| `STS$K_SUCCESS` | Records may still wait, see *a_pending* |
+| `UTIL$_LOGCLOSED` | A crash dump closed the ring; the log is synchronous, nothing is written out |
+
+**Example**
+
+```c
+unsigned	l_pend;
+
+__util$logdrain(&l_pend);
+if ( l_pend > 1000 )
+	$LOG_FAO(STS$K_WARN, "The log is behind: !UL record(s)", l_pend);
+```
+
+---
+
+## __util$logflush -- Write Out the Log Ring and Wait
+
+**Format**
+
+```c
+unsigned	__util$logflush	(unsigned a_ms);
+```
+
+**Returns**
+
+`unsigned`: a condition value.
+
+**Arguments**
+
+- *a_ms* -- `unsigned`; read only; by value. The longest time to wait in milliseconds. Zero means the exit limit given to `__util$logring_init()`.
+
+**Description**
+
+Writes out what was logged before the call, waiting for the descriptor, but not longer than *a_ms*. Call it before the
+program writes to the log descriptor by other means (for example `printf()` to the standard output),
+before it ends, after a burst of records that must be seen now, and before a risky step (a kill by
+`SIGKILL` loses the records that are still in the ring). The routine does not hold the output lock while it waits.
+With the ring off the routine does nothing and returns `STS$K_SUCCESS`. After a crash dump the ring is
+closed: the routine does nothing and returns `UTIL$_LOGCLOSED`.
+
+**Condition Values Returned**
+
+| Value | Meaning |
+|---|---|
+| `STS$K_SUCCESS` | Everything went out, or the ring is off |
+| `UTIL$_LOGWRERR` | Done, but a part was counted as not written meanwhile (a failed write, or left when the ring was switched off): see `ringfail` |
+| `UTIL$_LOGTMO` | The time ran out; records are still waiting |
+| `UTIL$_LOGCLOSED` | A crash dump closed the ring; the log is synchronous, nothing is written out |
+
+**Example**
+
+```c
+__util$logflush(200);
+printf("Result: %d\n", l_result);
+```
+
+---
+
+## __util$logfd -- Get the Log Descriptor and the Number of Waiting Records
+
+**Format**
+
+```c
+unsigned	__util$logfd	(int *a_fd, unsigned *a_pending);
+```
+
+**Returns**
+
+`unsigned`: `STS$K_SUCCESS`.
+
+**Arguments**
+
+- *a_fd* -- `int *`; write only; by reference. Receives the log descriptor. May be NULL.
+- *a_pending* -- `unsigned *`; write only; by reference. Receives the number of records waiting
+  (zero with the ring off). May be NULL.
+
+**Description**
+
+For the `poll()` of the loop of the program. If *a_pending* is not zero, ask `POLLOUT` on *a_fd*, and
+when it comes call `__util$logdrain()`. Otherwise do not put the descriptor into the `poll()` set: a
+descriptor that is writable all the time would make the loop spin.
+
+**Condition Values Returned**
+
+| Value | Meaning |
+|---|---|
+| `STS$K_SUCCESS` | Always |
+
+**Example**
+
+```c
+int	l_fd;
+unsigned	l_pend;
+
+__util$logfd(&l_fd, &l_pend);
+if ( l_pend )
+	{
+	l_pfd[l_n].fd = l_fd;
+	l_pfd[l_n].events = POLLOUT;
+	l_n++;
+	}
+```
+
+---
+
+## __util$logstat -- Get the Counters of the Log Output
+
+**Format**
+
+```c
+unsigned	__util$logstat	(UTIL$LOGSTAT *a_st);
+```
+
+**Returns**
+
+`unsigned`: a condition value.
+
+**Arguments**
+
+- *a_st* -- `UTIL$LOGSTAT *`; write only; by reference. Receives the counters.
+
+**Description**
+
+Fills the structure `UTIL$LOGSTAT` (see above). The counters of the failed writes (`wrfail`,
+`wrfailoctets`, `wrfailpend` and `wrsums`) are for the whole process, with the ring off and the earlier
+rings too; `active` tells whether the ring is on. The counters of the ring are set to zero by
+`__util$logring_init()` and kept after `__util$logring_end()`. The routine takes only the input lock of
+the ring and never waits for a write-out. With no output in progress,
+`accepted = written + ringfail + pending`; `lost` is counted apart and is never in `ringfail`.
+After a crash dump the counters are frozen as they were; `closed` is 1, and `dumped` and `dumpoctets`
+tell what the dump wrote.
+
+**Condition Values Returned**
+
+| Value | Meaning |
+|---|---|
+| `STS$K_SUCCESS` | The structure is filled |
+| `UTIL$S_INVARG` (0x102) | *a_st* is NULL |
+
+**Example**
+
+```c
+UTIL$LOGSTAT	l_st;
+
+if ( (1 & __util$logstat(&l_st)) && l_st.lost )
+	$LOG_FAO(STS$K_WARN, "The log lost !UQ record(s)", l_st.lost);
+```
+
+---
+
+## __util$logcrash -- Write the Log Ring Out in a Fatal-Signal Handler of the Program
+
+**Format**
+
+```c
+unsigned	__util$logcrash	(int a_sig);
+```
+
+**Returns**
+
+`unsigned`: a condition value.
+
+**Arguments**
+
+- *a_sig* -- `int`; read only; by value. The signal, for the `LOGCRASH` line. Zero means no signal.
+
+**Description**
+
+The crash dump of the log ring for a program that has its own handler for a fatal signal: call it in
+the handler, before `_exit()` or `abort()`. It writes the same as the library's own handler does on a
+fatal path: the records of the ring, then the line `%UTILS-F-LOGCRASH`. The routine is
+async-signal-safe. It works once per process: the first caller dumps, with `SIGPIPE` ignored
+meanwhile; a caller in another thread meanwhile waits for it, at most *exitms* + 200 ms. On a pipe, a
+terminal or a socket it does not wait past *exitms*. After the dump the ring is closed for good: every
+later log call is written synchronously. The routine does not end the process and does not change the
+action of the signal. The library calls a handler of the program plainly and makes no dump, so
+without this call the records in the ring are lost when the handler ends the process.
+
+**Condition Values Returned**
+
+| Value | Meaning |
+|---|---|
+| `STS$K_SUCCESS` | The dump is written, by this call or by another thread, or the ring is off |
+| `UTIL$_LOGCLOSED` | A crash dump closed the ring before |
+| `UTIL$_LOGNOTSUP` | Windows |
+
+**Example**
+
+```c
+static void my_fatal_handler (int a_sig)
+{
+	__util$logcrash(a_sig);		/* the ring first ... */
+	_exit(128 + a_sig);		/* ... then the end */
+}
 ```
 
 ---
@@ -7602,6 +8460,70 @@ and `STS$K_FATAL`.
 | `__tlv$get` | copied | not found | bad area, buffer or record | not used |
 | `__tlv$lookup` | found | not found | bad area or record | not used |
 
+## A.5 Values of the Log Output (Version 1.10.0)
+
+These values have the facility `UTILS` (0x0001) and the layout of Section A.1. They are defined in
+`utility_routines.h`. There is no message catalogue of the facility `UTILS` registered: the texts of
+`UTIL$_LOGLOST` and `UTIL$_LOGWRERR` are built by the log writer itself, `UTIL$_LOGCRASH` by the crash handler, and the
+others are only returned by the routines.
+
+| Constant | Value | `$SEV` | `$MSG` | Meaning |
+|---|---|---|---|---|
+| `UTIL$_LOGLOST` | 0x10008 | 0 (warn) | 1 | A record in the log: records were not accepted, the log ring was full |
+| `UTIL$_LOGWRERR` | 0x10010 | 0 (warn) | 2 | A record in the log: records were not written, `write()` failed. Also returned by `__util$logflush()`, `__util$logring_end()`: done, but a part was counted as not written |
+| `UTIL$_LOGTMO` | 0x10018 | 0 (warn) | 3 | `__util$logflush()`, `__util$logring_end()`: the time ran out, records are still waiting |
+| `UTIL$_LOGACTIVE` | 0x10022 | 2 (error) | 4 | `__util$logring_init()`: the ring is on already |
+| `UTIL$_LOGNOTSUP` | 0x1002A | 2 (error) | 5 | `__util$logring_init()`: no log ring on this platform (Windows) |
+| `UTIL$_LOGOFF` | 0x10033 | 3 (info) | 6 | `__util$logring_init()`: `STARLET_LOGRING=OFF`, the log stays synchronous (a success value) |
+| `UTIL$_LOGCRASH` | 0x1003C | 4 (fatal) | 7 | A record in the log, written by the crash handler after the dump of the ring |
+| `UTIL$_LOGCLOSED` | 0x10040 | 0 (warn) | 8 | `__util$logdrain()`, `__util$logflush()`, `__util$logring_init()`, `__util$logring_end()`, `__util$logcrash()`: a crash dump closed the ring, the log is synchronous for good |
+
+**What to do when you see `%UTILS-W-LOGLOST` or `%UTILS-W-LOGWRERR` in a log.** Both say that the
+log was not complete, and both say how much. The reason is nearly always the same: the reader of the
+log is slow or stuck.
+
+- `%UTILS-W-LOGLOST, <n> record(s) ... not accepted, the log ring was full` -- the program writes
+  records faster than the reader takes them, and the ring filled up. The records that did not fit were
+  dropped and counted. (`ERROR` and `FATAL` records are written synchronously; they are lost only
+  after a wait that ran out of time, when the ring is full too.) The message gives the range of the
+  sequence numbers, the time, and the kinds of the lost records. Look at the reader first: the limits
+  of journald (rate limit, size), a full disk, a pipe whose reader is stuck, a terminal that is paused.
+  Then either make the reader faster, or make the ring bigger (`a_size` of `__util$logring_init()`), or
+  write fewer records. `__util$logstat()` shows `lost`, `waits`, `waitfails` and `hiwat`
+  (`waits` and `waitfails` count the `ERROR` and `FATAL` records that waited for the descriptor, and
+  those whose wait ran out of time).
+- `%UTILS-W-LOGWRERR, <n> record(s) ... were not written to the log, errno <e1> first, <e2> last` --
+  the `write()` failed, and the records were dropped and counted. `errno` says why:
+  `EAGAIN` -- the descriptor is non-blocking and its buffer is full (the reader is slow);
+  `EPIPE` -- the reader of the pipe or socket has gone;
+  `ENOSPC` -- the disk is full;
+  `ETIMEDOUT` -- the ring was turned off by `__util$logring_end()` before everything went out.
+  The summary is written with the first record that goes out afterwards, so it can come much later
+  than the failure; its two times tell when it was.
+
+**What to do when you see `%UTILS-F-LOGCRASH` in a log.** The program crashed (a fatal signal) and
+the log ring was written out by the crash handler. The line has the form
+`%UTILS-F-LOGCRASH, signal N: M record(s) (O octets) written from the log ring, K not complete`.
+
+- The lines before it are the last records of the program, in order. The cause of the crash is
+  usually near them. Look at the core dump or the exit status for the rest: the signal goes on, so
+  they are the same as without the ring.
+- No `LOGCRASH` line does not mean no signal. A signal that has a handler of the program gets
+  that handler plainly, and there is no dump. A process that ends by `_exit()` in such a handler loses
+  the records still in the ring, unless the handler calls `__util$logcrash()` first. A sanitizer
+  build has no dump for `SIGSEGV`, `SIGBUS` and `SIGFPE` either.
+- `K not complete` -- *K* records were being stored by other threads at the moment of the crash. They
+  were half stored, so they are not in the log; they are only counted.
+- `, L not written in time` -- the exit limit (*exitms*) ran out before the whole ring was written
+  (the reader of the log is slow or stuck). *L* records are lost.
+- Records of `ERROR` and `FATAL` severity are written synchronously, so they are in the log before
+  the crash even when the dump has no time.
+- The line has a sequence number of its own, microseconds if the flags ask for them, and the system
+  thread id. After the dump the ring is closed: the later records are written synchronously, and
+  `__util$logstat()` shows `closed` 1, `dumped` and `dumpoctets`.
+- `internal` in `__util$logstat()` is not 0 -- the library found a count that would have gone below
+  zero and clamped it. Report it.
+
 # Appendix B
 # Index of Routines and Macros
 
@@ -7791,12 +8713,23 @@ the item. The four time helpers `__util$add_time`, `__util$sub_time`, `__util$cm
 | `__util$iszero` | Test a buffer for all zero octets | utility_routines | 2 |
 | `UTIL$K_LOOKUP_ABBREV` | Option of __util$lookup_key: allow abbreviations | utility_routines | 2 |
 | `UTIL$K_LOOKUP_NCASE` | Option of __util$lookup_key: ignore case | utility_routines | 2 |
+| `UTIL$LOGSTAT` | Structure: the counters of the log output | utility_routines | 2 |
+| `UTIL$M_LOGRING_SEQ, UTIL$M_LOGRING_USEC` | Flags of __util$logring_init: print the sequence number, print microseconds | utility_routines | 2 |
+| `UTIL$_LOGACTIVE, UTIL$_LOGCLOSED, UTIL$_LOGCRASH, UTIL$_LOGLOST, UTIL$_LOGNOTSUP, UTIL$_LOGOFF, UTIL$_LOGTMO, UTIL$_LOGWRERR` | Condition values of the log output (Section A.5) | utility_routines | 2 |
 | `__util$lockspin` | Take a spin lock | utility_routines | 2 |
 | `__util$log` | Write a log record (printf format) | utility_routines | 2 |
 | `__util$log2buf` | Format a log record into a caller buffer | utility_routines | 2 |
 | `__util$log_fao` | Write a log record (FAO control string) | utility_routines | 2 |
+| `__util$logcrash` | Write the log ring out in a fatal-signal handler of the program | utility_routines | 2 |
 | `__util$logd` | As __util$log, with module, function and line | utility_routines | 2 |
 | `__util$logd_fao` | As __util$log_fao, with module, function and line | utility_routines | 2 |
+| `__util$logdrain` | Write out the log ring without blocking | utility_routines | 2 |
+| `__util$logfd` | Get the log descriptor and the number of waiting records | utility_routines | 2 |
+| `__util$logflush` | Write out the log ring and wait, with a time limit | utility_routines | 2 |
+| `__util$logring_end` | Turn the log ring off | utility_routines | 2 |
+| `__util$logring_init` | Turn the log ring on | utility_routines | 2 |
+| `__util$logring_thread` | Give the calling thread an alternate stack for the crash dump | utility_routines | 2 |
+| `__util$logstat` | Get the counters of the log output | utility_routines | 2 |
 | `__util$lookup_key` | Translate a keyword to a value using a table | utility_routines | 2 |
 | `__util$mask2sym` | Translate a bit mask to text | utility_routines | 2 |
 | `__util$max` | Larger of two integers | utility_routines | 2 |

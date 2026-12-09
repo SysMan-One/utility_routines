@@ -1,12 +1,13 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-34ECO14"
-#define	__REV__		"1.34.14"
+#define	__IDENT__	"V.01-35"
+#define	__REV__		"1.35.0"
 
 
 /*
 **  Abstract: General purpose and utility routines - logging ($LOG, $LOG_FAO, $PUTMSG_FAO and the message catalogue), option/configuration
 **	parsing, SYSLOG, log rotation, queue and string helpers, CRC-32, base64, pattern matching.  Routines of the module are listed in utility_routines.h.
-**	Thread-safety: the log-record prefix caches the time and the thread id per thread; a fork() child fetches its own tid again (see s_util$prefix()).
+**	Thread-safety: the log-record prefix caches the time and the thread id per thread; a fork() child fetches its own tid again (see s_util$gettid()).
+**	The log ring (1.10.0) takes the records of all threads under its lock; see __util$logring_init().
 **
 **  Author: StarLet Squad and Ruslan R. Laishev (AKA: BadAss SysMan)
 **
@@ -142,6 +143,72 @@
 **				(TheWorks 49-67: a BATCH job child logged batchd's pid).  spaces[] of __util$trace() has room for the NUL of
 **				its literal (GCC 15 -Wunterminated-string-initialization, MSYS2 CI; TheWorks 49-69).
 **	 4-DEC-2026	RRL	V.01-34ECO14 : 1.9.11: the messages of __util$deflog() and __util$rotatelogfile() are $LOG_FAO, not bare $LOG (TheWorks 49-89).
+**	 7-DEC-2026	RRL	V.01-35 : 1.10.0 (TheWorks 50-3, stages 0 and 1): the log output off the hot path.
+**				Stage 0: a write of a record which fails (or is short and then fails) is no longer dropped silently -
+**				s_util$logwrite() continues a short write, counts the records and octets not written with the first and the
+**				last errno and time, and after the next record written puts one summary record %UTILS-W-LOGWRERR; a record
+**				cut to fit its buffer is always marked (" [FAO BUFOVF]" when the envelope and the FAO body did not fit
+**				together - unmarked up to 1.9.11 - " [BUFOVF]" for $LOG, $PUTMSG, $TRACE, __util$out()); __util$out() no
+**				longer puts the NUL of vsnprintf() into a cut line.
+**				Stage 1: the log ring, opt-in by __util$logring_init(): the record text is formatted at the call into an
+**				in-process ring with its event time (CLOCK_REALTIME), thread id, condition and a 64-bit sequence number; the
+**				prefix is rendered at the output; __util$logdrain() writes without blocking (send(MSG_DONTWAIT) for a socket,
+**				a non-blocking description of our own or POLLOUT + PIPE_BUF for a pipe or a terminal), __util$logflush()
+**				with a time limit, __util$logfd(), __util$logstat(), __util$logring_end().  A full ring: ERROR/FATAL wait
+**				for room (a limit), the rest are counted and reported by %UTILS-W-LOGLOST at the gap.  FATAL and the exit
+**				flush everything; the child of a fork() drops the parent's records.  s_util$prefix() is split into
+**				s_util$gettid() and s_util$pfxrender(); the routines start a record by s_util$logbegin() and end it by
+**				s_util$logsink().  tests/test_logring.c.
+**	 7-DEC-2026	RRL	V.01-35 (cont., the review of 1.10.0): what is behind the log descriptor (device, inode, type,
+**				non-blocking mode) is checked before every write of the ring, for every kind; a pipe, FIFO or terminal
+**				is written in pieces of at most PIPE_BUF cut at record ends also in non-blocking mode; a line torn by a
+**				failed write is ended ("\n") before the next record written; the write-failure summary is a ring
+**				record (its sequence number in order); the child of a fork() forgets the failed writes of the parent
+**				(s_util$wfchild(), also with the ring off); s_ring.stuck is atomic; a wait for room holds the output
+**				lock for each write-out only, __util$logdrain() does not wait for another drainer, __util$logstat()
+**				takes the input lock only; __util$logring_end() keeps the records lost apart from the failed writes;
+**				the loss record has room for its longest text (names over 63 octets cut with '~'); s_util$logsink()
+**				(void) a_ev on Windows.
+**	 7-DEC-2026	RRL	V.01-35 (cont., the owner's decision of 07-DEC-2026 and the second review): ERROR and FATAL
+**				are synchronous (s_ring$syncerr: all before them goes out first, under the output lock, in order);
+**				the ring holds the finished lines, the prefix is rendered at the store (deferred formatting is dropped);
+**				the crash dump (s_crash$handler: SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT on an alternate stack,
+**				async-signal-safe, %UTILS-F-LOGCRASH, then the program's action); STARLET_LOGRING=OFF (UTIL$_LOGOFF);
+**				datagram sockets get one record per send(); a record in part to an object which was replaced goes
+**				whole to the new one; the "\n" of a torn line goes with the next record (writev); UTIL$LOGSTAT
+**				ringfail/ringfailoctets; the long names of the loss record keep their identity.
+**	 8-DEC-2026	RRL	V.01-35 (cont., the reviews 3 to 5 and the owner's decision of 08-DEC-2026 - "no piles of code
+**				that hide the logic"): the crash dump only on a fatal path (the default action, a really faulting
+**				SIG_IGN, SIGABRT without a handler); a handler of the program is called plainly, with no dump - it may
+**				call the new __util$logcrash(); after a dump the ring is closed for good (synchronous log,
+**				UTIL$_LOGCLOSED, UTIL$LOGSTAT.closed/dumped/dumpoctets); <olock> a mutex with an owner hint; no
+**				recovery after a dump.  Kept: the dump never waits past exitms on a pipe, terminal or socket (own
+**				non-blocking descriptor, PIPE_BUF pieces, MSG_DONTWAIT), SIGPIPE ignored meanwhile, one record per
+**				datagram, the records checked, the alternate stack only where none is set and
+**				__util$logring_thread(); __util$logring_end() takes the ring down only after s_crashing NONE -> ENDING
+**				(a dump which started first: the ring is never freed); a write-out goes up to the end seen at its start.
+**	 8-DEC-2026	RRL	V.01-35 (cont., the sixth review): the dump walks over a PAD shorter than a header at the end of
+**				the ring; the exit handler turns the ring off after its flush (later records synchronous); a FATAL record
+**				waits one exit limit; a change of O_NONBLOCK alone does not resend a record started on the descriptor;
+**				a datagram socket which refuses a record loses only that record.  tests/test_logring_dgfail.c.
+**	 8-DEC-2026	RRL	V.01-35 (cont., the seventh review): the exit handler counts what its flush left (s_ring$leftovers,
+**				shared with __util$logring_end(); ringfail, LOGWRERR at once if the log takes it); an ERROR waiting
+**				for its record and a flush see what was left; the dump counts the rest after an unsound
+**				record of the output buffer; s_ring$closed() is not true while __util$logring_end() works; the times of
+**				synchronous records after the ring do not go back; the fork lock flag is per thread.
+**	 9-DEC-2026	RRL	V.01-35 (cont., the eighth review): exit() from a signal handler which interrupted a log call is not
+**				supported (as siglongjmp(); _exit() there, __util$logcrash() before it for a fatal signal) - the per-thread
+**				lock depth and the owner hint of <lock> are gone, the exit handler simply takes the locks;
+**				__util$logflush() and __util$logring_end() return UTIL$_LOGWRERR when a part was counted as not written
+**				meanwhile; __util$logring_end() after the exit handler left records: UTIL$_LOGTMO; the wait of an
+**				ERROR/FATAL is measured on CLOCK_MONOTONIC; a descriptor not open for writing is not opened again
+**				through /proc; the dump counts the records of the output buffer past its table.
+**	 9-DEC-2026	RRL	V.01-35 (cont., the ninth review and the owner's decision "simplify"): the names in LOGLOST are
+**				only cut to the field (no CRC, no '~': two long names with the same start may merge); logring_end keeps
+**				UTIL$_LOGWRERR after the exit handler, and returns it for a write which failed in its last pass; the
+**				dump counts the rest past the table once.
+**	 9-DEC-2026	RRL	V.01-35 (cont., the tenth review): logring_end checks a failed write also when another ender
+**				switched the ring off meanwhile; the dump's rest past the table is not counted when stgw > stgn.
 */
 
 
@@ -184,6 +251,7 @@
 
 #ifndef	_WIN32
 #include	<unistd.h>
+#include	<sys/uio.h>				/* writev(): the "\n" of a torn line with the record	*/
 //#include	<execinfo.h>
 #include	<arpa/inet.h>
 #include	<syslog.h>
@@ -275,13 +343,6 @@ static long	s_msglock;							/* Serialises the registrations (__util$inimsg)		*/
 #define	UTIL$PUBLISH(root, dsc)	__atomic_store_n((root), (dsc), __ATOMIC_RELEASE)
 #define	UTIL$ROOT()			__atomic_load_n(&emsg_record_desc_root, __ATOMIC_ACQUIRE)
 #endif
-
-/* Best-effort write of a record to the log descriptor; the result of write() is consumed (warn_unused_result), nothing to do on failure */
-static	inline void	s_util$logwrite	(int a_fd, const void *a_buf, size_t a_len)
-{
-	if ( 0 > write (a_fd, a_buf, a_len) )
-		return;			/* best-effort: nothing to do on failure	*/
-}
 
 /* qsort()/bsearch() comparison of two EMSG_RECORDs: by facility, then by message number (severity bits dropped) */
 static	int	s_msgcmp (
@@ -515,30 +576,6 @@ char		l_buf [24];
 static const char s_defmsgfao[] = {"%%NONAME-%c-NOMSG, Message number: %08X [fac: %#x/%d, sev: %#x/%d, msgno: %#x/%d]"};
 
 /*
-**++
-**  FUNCTIONAL DESCRIPTION:
-**
-**	Format the log-record prefix "DD-MM-YYYY HH:MM:SS.msc <tid> ".  The date-time up to the '.'
-**	is reformatted only when the second changes (per-thread cache); the thread id is fetched once per thread.
-**
-**  FORMAL PARAMETERS:
-**
-**	a_out	- address of the output buffer, at least 48 octets
-**
-**  IMPLICIT INPUTS:
-**	Per-thread caches of the current second's text and of the thread id.
-**
-**  SIDE EFFECTS:
-**	The first record of a process registers s_util$tid_reset() with pthread_atfork(): the child of a
-**	fork() fetches its own thread id again (before 1.9.7 it kept the parent's in its records).
-**	The first record of a process must not be written from inside a pthread_atfork() handler of
-**	another library: pthread_atfork() is called then, and glibc holds its handler lock during a fork().
-**
-**  COMPLETION STATUS:
-**	Length of the prefix written to <a_out>, octets.
-**--
-*/
-/*
  * Thread-local storage of the prefix cache. __declspec(thread) is MSVC's: GCC (MinGW) ignores it with a warning only,
  * so the platform does not decide here, the compiler does.
  */
@@ -550,17 +587,262 @@ static const char s_defmsgfao[] = {"%%NONAME-%c-NOMSG, Message number: %08X [fac
 #define	UTIL$TLS	__thread
 #endif
 
+/* The date-time text of one second, "DD-MM-YYYY HH:MM:SS.", reformatted only when the second changes */
+typedef struct util_pfxcache_t {
+	time_t		sec;			/* The second <datim> holds, (time_t) -1 - none yet	*/
+	char		datim [20];		/* "DD-MM-YYYY HH:MM:SS."				*/
+} UTIL$PFXCACHE;
+
+#define	UTIL$K_PFXMAX	64			/* The longest prefix: 20 + 6 + 1 + 10 + 1 + "#" + 20 + 1, rounded up	*/
+
 static UTIL$TLS unsigned s_util$tid;		/* The thread id of the log prefix, 0 - not fetched yet	*/
+#ifndef	_WIN32
+static UTIL$TLS char	s_util$tkeyv;		/* Its address: a key of the thread, unique among the live ones, valid in a signal handler	*/
+
+static inline uintptr_t	s_util$tkey (void)
+{
+	return	(uintptr_t) &s_util$tkeyv;
+}
+#endif
+static UTIL$TLS UTIL$PFXCACHE s_util$pfxc = { (time_t) -1, {0} };	/* The prefix cache of the synchronous output	*/
+#ifndef	_WIN32
+static long	s_util$tzoff;			/* Atomic: the offset of the local time of the last prefix, s (for LOGCRASH)	*/
+#endif
 
 #ifndef	_WIN32
 /*
  * The child of a fork() is one thread, a copy of the forking one with its cached id: forget it there, the next record fetches
- * the child's own id.  Registered once per process by s_util$prefix(); the child inherits the registration.
+ * the child's own id; and the stage-0 counters of failed writes are the parent's.  Registered once per process by
+ * s_util$gettid() (the first record, or the first failed write); the child inherits the registration.
  */
+static	void	s_util$wfchild (void);
+
 static void	s_util$tid_reset (void)
 {
 	s_util$tid = 0;
+	s_util$wfchild ();				/* The failed writes counted are the parent's (stage 0)	*/
 }
+#endif
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	The thread id of the caller for the log prefix, fetched once per thread.
+**
+**  IMPLICIT INPUTS/OUTPUTS:
+**	The per-thread cache s_util$tid.
+**
+**  SIDE EFFECTS:
+**	The first call of a process registers s_util$tid_reset() with pthread_atfork(): the child of a
+**	fork() fetches its own thread id again (before 1.9.7 it kept the parent's in its records).
+**	The first record of a process must not be written from inside a pthread_atfork() handler of
+**	another library: pthread_atfork() is called then, and glibc holds its handler lock during a fork().
+**
+**  COMPLETION STATUS:
+**	The thread id.
+**--
+*/
+static	unsigned	s_util$gettid (void)
+{
+	if ( s_util$tid )
+		return	s_util$tid;
+
+#ifdef	_WIN32
+	s_util$tid = (unsigned) gettid ();
+#else
+	{
+	static long s_atfork;			/* 0 - not registered, 1 - being registered, 2 - s_util$tid_reset() is registered	*/
+	long	l_af;
+
+	/* Once per process: the first thread registers, another one waits until it is done - a thread which forked
+	** while the registration was not finished would leave its child with the cached id.  A failed registration
+	** (ENOMEM) is tried again by the next thread.
+	*/
+	while ( 2 != (l_af = UTIL$ATOMIC_LOAD(&s_atfork)) )
+		{
+		if ( !l_af && UTIL$ATOMIC_CAS(&s_atfork, 0, 1) )
+			{
+			UTIL$ATOMIC_STORE(&s_atfork, pthread_atfork (NULL, NULL, s_util$tid_reset) ? 0 : 2);
+			break;
+			}
+
+		UTIL$ATOMIC_YIELD();
+		}
+	}
+
+#if	defined(__APPLE__) || defined(__OSX__)
+	s_util$tid = (unsigned) __gettid ();		/* pthread_threadid_np() (utility_routines.h): syscall() is deprecated on Darwin */
+#else
+	s_util$tid = (unsigned) syscall (SYS_gettid);	/* glibc, musl and Bionic alike: __gettid() is hidden under ANDROID */
+#endif
+#endif
+
+	return	s_util$tid;
+}
+
+/* The decimal digits of <a_val>, most significant first, into <a_out>; returns their number */
+static	int	s_util$dec (
+		char		*a_out,
+		uint64_t	a_val
+		)
+{
+char	l_tmp [24];
+int	l_k = 0, l_n = 0;
+
+	do	{
+		l_tmp[l_k++] = (char) ('0' + a_val % 10);
+		a_val /= 10;
+		}
+	while ( a_val );
+
+	while ( l_k )
+		a_out[l_n++] = l_tmp[--l_k];
+
+	return	l_n;
+}
+
+/* The length of the prefix s_util$pfxrender() writes for thread <a_tid> without the options: "DD-MM-YYYY HH:MM:SS.mmm " + %6u + " " */
+static inline int	s_util$pfxlen (
+		unsigned	a_tid
+		)
+{
+char	l_tmp [24];
+int	l_k = s_util$dec(l_tmp, a_tid);
+
+	return	20 + 3 + 1 + ((l_k < 6) ? 6 : l_k) + 1;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Render the log-record prefix "DD-MM-YYYY HH:MM:SS.mmm <tid> " of a given time and thread.  The date-time up to
+**	the '.' comes from <a_cache> while the second is the same.  With UTIL$M_LOGRING_USEC the fraction has six digits
+**	(microseconds) instead of three; with UTIL$M_LOGRING_SEQ the sequence number follows the thread id as "#<seq> ".
+**
+**  FORMAL PARAMETERS:
+**
+**	a_out	- address of the output buffer, at least UTIL$K_PFXMAX octets
+**	a_ts	- the time of the record
+**	a_tid	- the thread id
+**	a_cache	- the date-time cache to use (per thread, or the writer's own)
+**	a_flags	- UTIL$M_LOGRING_USEC, UTIL$M_LOGRING_SEQ or 0
+**	a_seq	- the sequence number, for UTIL$M_LOGRING_SEQ
+**
+**  COMPLETION STATUS:
+**	Length of the prefix written to <a_out>, octets.
+**--
+*/
+static	int	s_util$pfxrender (
+		char		*a_out,
+	const struct timespec	*a_ts,
+		unsigned	a_tid,
+		UTIL$PFXCACHE	*a_cache,
+		unsigned	a_flags,
+		uint64_t	a_seq
+		)
+{
+unsigned l_val;
+int	l_n, l_k, l_pad, l_dig;
+char	l_tmp [24];
+
+	if ( a_ts->tv_sec != a_cache->sec )	/* A new second - reformat the cached date-time part */
+		{
+		struct tm l_tm;
+		char	*l_d = a_cache->datim;
+
+#ifdef	_WIN32
+		localtime_s (&l_tm, (time_t *) &a_ts->tv_sec);
+#else
+		localtime_r ((time_t *) &a_ts->tv_sec, &l_tm);
+		__atomic_store_n (&s_util$tzoff, (long) l_tm.tm_gmtoff, __ATOMIC_RELAXED);	/* A change of DST is seen at the next second	*/
+#endif
+		l_d[0] = (char) ('0' + l_tm.tm_mday / 10);
+		l_d[1] = (char) ('0' + l_tm.tm_mday % 10);
+		l_d[2] = '-';
+		l_d[3] = (char) ('0' + (l_tm.tm_mon + 1) / 10);
+		l_d[4] = (char) ('0' + (l_tm.tm_mon + 1) % 10);
+		l_d[5] = '-';
+		l_val = (unsigned) (1900 + l_tm.tm_year);
+		l_d[6] = (char) ('0' + l_val / 1000);
+		l_d[7] = (char) ('0' + (l_val / 100) % 10);
+		l_d[8] = (char) ('0' + (l_val / 10) % 10);
+		l_d[9] = (char) ('0' + l_val % 10);
+		l_d[10] = ' ';
+		l_d[11] = (char) ('0' + l_tm.tm_hour / 10);
+		l_d[12] = (char) ('0' + l_tm.tm_hour % 10);
+		l_d[13] = ':';
+		l_d[14] = (char) ('0' + l_tm.tm_min / 10);
+		l_d[15] = (char) ('0' + l_tm.tm_min % 10);
+		l_d[16] = ':';
+		l_d[17] = (char) ('0' + l_tm.tm_sec / 10);
+		l_d[18] = (char) ('0' + l_tm.tm_sec % 10);
+		l_d[19] = '.';
+
+		a_cache->sec = a_ts->tv_sec;
+		}
+
+	memcpy (a_out, a_cache->datim, 20);
+	l_n = 20;
+
+	/* The fraction, zero-filled: milliseconds 000...999 as %03u did, or microseconds 000000...999999 */
+	if ( a_flags & UTIL$M_LOGRING_USEC )
+		{
+		l_val = (unsigned) (a_ts->tv_nsec / 1000L);
+		l_val = $MIN(l_val, 999999U);
+		l_dig = 6;
+		}
+	else	{
+		l_val = (unsigned) (a_ts->tv_nsec / TIMSPECDEVIDER);
+		l_val = $MIN(l_val, 999U);
+		l_dig = 3;
+		}
+
+	l_k = s_util$dec(l_tmp, l_val);
+	for ( l_pad = l_k; l_pad < l_dig; l_pad++ )
+		a_out[l_n++] = '0';
+	memcpy (a_out + l_n, l_tmp, (size_t) l_k);
+	l_n += l_k;
+
+	a_out[l_n++] = ' ';
+
+	/* The thread id, right-aligned to six columns as "%6d " did */
+	l_k = s_util$dec(l_tmp, a_tid);
+	for ( l_pad = 6 - l_k; l_pad > 0; l_pad--)
+		a_out[l_n++] = ' ';
+	memcpy (a_out + l_n, l_tmp, (size_t) l_k);
+	l_n += l_k;
+
+	a_out[l_n++] = ' ';
+
+	if ( a_flags & UTIL$M_LOGRING_SEQ )
+		{
+		a_out[l_n++] = '#';
+		l_n += s_util$dec(a_out + l_n, a_seq);
+		a_out[l_n++] = ' ';
+		}
+
+	return	l_n;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Format the log-record prefix "DD-MM-YYYY HH:MM:SS.msc <tid> " of the synchronous output: the time now
+**	(s___time(), the coarse clock where there is one), the caller's thread id, the per-thread date-time cache.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_out	- address of the output buffer, at least UTIL$K_PFXMAX octets
+**
+**  COMPLETION STATUS:
+**	Length of the prefix written to <a_out>, octets.
+**--
+*/
+#ifndef	_WIN32
+static	int64_t	s_util$lastns;			/* Atomic: the latest event time a ring record had (ns), 0 - none	*/
 #endif
 
 static	int	s_util$prefix (
@@ -568,116 +850,3348 @@ static	int	s_util$prefix (
 		)
 {
 struct timespec l_now;
-unsigned l_val;
-int	l_n, l_k, l_pad;
-char	l_tmp [16];
-static UTIL$TLS time_t	s_sec = (time_t) -1;
-static UTIL$TLS char	s_datim [20];		/* "DD-MM-YYYY HH:MM:SS."	*/
+#ifndef	_WIN32
+int64_t	l_last;
+#endif
 
 	s___time (&l_now);
 
-	if ( l_now.tv_sec != s_sec )		/* A new second - reformat the cached date-time part */
+#ifndef	_WIN32
+	/* After the ring (switched off, closed by a dump): the coarse clock may be behind the precise time of the last ring
+	** record - the synchronous records do not go back in time before it
+	*/
+	if ( (l_last = __atomic_load_n (&s_util$lastns, __ATOMIC_RELAXED)) && ((int64_t) l_now.tv_sec * 1000000000LL + l_now.tv_nsec < l_last) )
 		{
-		struct tm l_tm;
-
-#ifdef	_WIN32
-		localtime_s (&l_tm, (time_t *) &l_now);
-#else
-		localtime_r ((time_t *) &l_now, &l_tm);
+		l_now.tv_sec = (time_t) (l_last / 1000000000LL);
+		l_now.tv_nsec = (long) (l_last % 1000000000LL);
+		}
 #endif
-		s_datim[0] = (char) ('0' + l_tm.tm_mday / 10);
-		s_datim[1] = (char) ('0' + l_tm.tm_mday % 10);
-		s_datim[2] = '-';
-		s_datim[3] = (char) ('0' + (l_tm.tm_mon + 1) / 10);
-		s_datim[4] = (char) ('0' + (l_tm.tm_mon + 1) % 10);
-		s_datim[5] = '-';
-		l_val = (unsigned) (1900 + l_tm.tm_year);
-		s_datim[6] = (char) ('0' + l_val / 1000);
-		s_datim[7] = (char) ('0' + (l_val / 100) % 10);
-		s_datim[8] = (char) ('0' + (l_val / 10) % 10);
-		s_datim[9] = (char) ('0' + l_val % 10);
-		s_datim[10] = ' ';
-		s_datim[11] = (char) ('0' + l_tm.tm_hour / 10);
-		s_datim[12] = (char) ('0' + l_tm.tm_hour % 10);
-		s_datim[13] = ':';
-		s_datim[14] = (char) ('0' + l_tm.tm_min / 10);
-		s_datim[15] = (char) ('0' + l_tm.tm_min % 10);
-		s_datim[16] = ':';
-		s_datim[17] = (char) ('0' + l_tm.tm_sec / 10);
-		s_datim[18] = (char) ('0' + l_tm.tm_sec % 10);
-		s_datim[19] = '.';
 
-		s_sec = l_now.tv_sec;
-		}
+	return	s_util$pfxrender (a_out, &l_now, s_util$gettid (), &s_util$pfxc, 0, 0);
+}
 
-	memcpy (a_out, s_datim, 20);
-	l_n = 20;
+/* The time now, ns since the Epoch: CLOCK_REALTIME, not the coarse clock - the event time of a ring record and of the summaries */
+static inline int64_t	s_util$nowns (
+		struct timespec	*a_ts
+		)
+{
+#ifdef	_WIN32
+	s___time (a_ts);
+#else
+	clock_gettime (CLOCK_REALTIME, a_ts);
+#endif
+	return	(int64_t) a_ts->tv_sec * 1000000000LL + a_ts->tv_nsec;
+}
 
-	/* The fraction, zero-filled to three digits as %03u did: milliseconds, 000...999 */
-	l_val = (unsigned) (l_now.tv_nsec / TIMSPECDEVIDER);
-	if ( l_val > 999 )
-		l_val = 999;
-	l_k = 0;
-	do	{
-		l_tmp[l_k++] = (char) ('0' + l_val % 10);
-		l_val /= 10;
-		}
-	while ( l_val );
-	for ( ; l_k < 3; l_k++)
-		l_tmp[l_k] = '0';
-	while ( l_k )
-		a_out[l_n++] = l_tmp[--l_k];
+/* "DD-MM-YYYY HH:MM:SS.uuuuuu" of a time in ns since the Epoch, for the texts of the summary records; returns the length */
+static	int	s_util$tmtext (
+		char		*a_out,
+		int64_t		a_ns
+		)
+{
+struct timespec l_ts;
+UTIL$PFXCACHE	l_cache = { (time_t) -1, {0} };
 
-	a_out[l_n++] = ' ';
+	l_ts.tv_sec = (time_t) (a_ns / 1000000000LL);
+	l_ts.tv_nsec = (long) (a_ns % 1000000000LL);
 
-	/* The thread id, right-aligned to six columns as "%6d " did - fetched once per thread */
-	if ( !s_util$tid )
+	return	s_util$pfxrender (a_out, &l_ts, 0, &l_cache, UTIL$M_LOGRING_USEC, 0) - 8;	/* without " <tid> ": "     0 " is 8 octets */
+}
+
+
+
+/*
+ * Stage 0 of TheWorks 50-3: the failed writes of the log are counted, never dropped silently.  A write() which fails, or
+ * writes a record in part and then fails, adds the record to s_wfail; after the first record which goes out after that,
+ * one summary record (UTIL$_LOGWRERR) gives the exact count, octets, the first and the last errno and time.  The summary
+ * is built by the writer itself, not through $PUTMSG; when it does not go out, its counts stay for the next one.
+ * A line left without its end by a record written in part is ended ("\n") before the next record written, whatever it is.
+ */
+typedef struct util_wfail_t {
+	uint64_t	recs;			/* Records not written (in full)				*/
+	uint64_t	octets;			/* Their octets not written					*/
+	uint64_t	seq1, seq2;		/* The first and the last sequence number (ring records only)	*/
+	int64_t		ns1, ns2;		/* The time of the first and of the last failure		*/
+	int		err1, err2;		/* errno of the first and of the last failure			*/
+	int		hasseq;			/* seq1/seq2 are set						*/
+} UTIL$WFAIL;
+
+#define	UTIL$K_WFBODY	384			/* The body of a write-failure summary, at most		*/
+
+static	long		s_wflock;		/* The spin lock of s_wfail and of the totals			*/
+static	long		s_wfpend;		/* Atomic: s_wfail holds failures not summarised yet		*/
+static	long		s_wfbusy;		/* Atomic: one summary is under way (built, in the ring, being written)	*/
+static	long		s_wftorn;		/* Atomic: the log has a line without its end			*/
+static	UTIL$WFAIL	s_wfail;
+static	uint64_t	s_wftot_recs, s_wftot_octets, s_wftot_sums;	/* Totals for __util$logstat()		*/
+
+static	void	s_util$wflock (void)
+{
+	while ( !UTIL$ATOMIC_CAS(&s_wflock, 0, 1) )
+		UTIL$ATOMIC_YIELD();
+}
+
+static	void	s_util$wfunlock (void)
+{
+	UTIL$ATOMIC_STORE(&s_wflock, 0);
+}
+
+#ifndef	_WIN32
+/*
+ * The child of a fork(): the failures counted are the parent's (it reports them itself), and the locks may have been held
+ * by a thread which is not in the child.  Called by s_util$tid_reset(), registered by the first s_util$gettid().
+ */
+static	void	s_util$wfchild (void)
+{
+	memset (&s_wfail, 0, sizeof(s_wfail));
+	s_wftot_recs = s_wftot_octets = s_wftot_sums = 0;
+	UTIL$ATOMIC_STORE(&s_wfpend, 0);
+	UTIL$ATOMIC_STORE(&s_wfbusy, 0);
+	UTIL$ATOMIC_STORE(&s_wftorn, 0);
+	UTIL$ATOMIC_STORE(&s_wflock, 0);
+}
+#endif
+
+#ifndef	_WIN32
+static	long	s_util$ringon (void);
+#endif
+
+/* The time of a failure, ns since the Epoch: the clock of the record prefixes - CLOCK_REALTIME with the ring, s___time() without */
+static	int64_t	s_util$evtime (void)
+{
+struct timespec l_ts;
+
+#ifndef	_WIN32
+	if ( s_util$ringon () )
+		return	s_util$nowns (&l_ts);
+#endif
+	s___time (&l_ts);
+
+	return	(int64_t) l_ts.tv_sec * 1000000000LL + l_ts.tv_nsec;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Count records which were not written to the log.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_recs	- the number of records
+**	a_oct	- their octets not written
+**	a_err	- errno of the failure (0 - write() wrote nothing and gave no error)
+**	a_torn	- 1: a part of the last record went out, its line has no end
+**	a_seq1, a_seq2 - the sequence numbers of the records, when a_hasseq
+**	a_hasseq - 1: the records are ring records with sequence numbers
+**
+**  IMPLICIT OUTPUTS:
+**	s_wfail, s_wfpend, s_wftorn, the totals.
+**--
+*/
+static	void	s_util$wfadd (
+		uint64_t	a_recs,
+		uint64_t	a_oct,
+		int		a_err,
+		int		a_torn,
+		uint64_t	a_seq1,
+		uint64_t	a_seq2,
+		int		a_hasseq
+		)
+{
+int64_t	l_ns = s_util$evtime ();
+
+	(void) s_util$gettid ();			/* The fork() handler of these counters is registered with it	*/
+
+	s_util$wflock ();
+
+	if ( !s_wfail.recs )
 		{
-#ifdef	_WIN32
-		s_util$tid = (unsigned) gettid ();
-#else
-		static long s_atfork;			/* 0 - not registered, 1 - being registered, 2 - s_util$tid_reset() is registered	*/
-		long	l_af;
-
-		/* Once per process: the first thread registers, another one waits until it is done - a thread which forked
-		** while the registration was not finished would leave its child with the cached id.  A failed registration
-		** (ENOMEM) is tried again by the next thread.
-		*/
-		while ( 2 != (l_af = UTIL$ATOMIC_LOAD(&s_atfork)) )
-			{
-			if ( !l_af && UTIL$ATOMIC_CAS(&s_atfork, 0, 1) )
-				{
-				UTIL$ATOMIC_STORE(&s_atfork, pthread_atfork (NULL, NULL, s_util$tid_reset) ? 0 : 2);
-				break;
-				}
-
-			UTIL$ATOMIC_YIELD();
-			}
-
-#if	defined(__APPLE__) || defined(__OSX__)
-		s_util$tid = (unsigned) __gettid ();		/* pthread_threadid_np() (utility_routines.h): syscall() is deprecated on Darwin */
-#else
-		s_util$tid = (unsigned) syscall (SYS_gettid);	/* glibc, musl and Bionic alike: __gettid() is hidden under ANDROID */
-#endif
-#endif
+		s_wfail.ns1 = l_ns;
+		s_wfail.err1 = a_err;
 		}
 
-	l_val = s_util$tid;
-	l_k = 0;
-	do	{
-		l_tmp[l_k++] = (char) ('0' + l_val % 10);
-		l_val /= 10;
+	if ( a_hasseq )
+		{
+		if ( !s_wfail.hasseq )
+			s_wfail.seq1 = a_seq1;
+		s_wfail.seq2 = a_seq2;
+		s_wfail.hasseq = 1;
 		}
-	while ( l_val );
-	for ( l_pad = 6 - l_k; l_pad > 0; l_pad--)
-		a_out[l_n++] = ' ';
-	while ( l_k )
-		a_out[l_n++] = l_tmp[--l_k];
 
-	a_out[l_n++] = ' ';
+	s_wfail.ns2 = l_ns;
+	s_wfail.err2 = a_err;
+	s_wfail.recs += a_recs;
+	s_wfail.octets += a_oct;
+	s_wftot_recs += a_recs;
+	s_wftot_octets += a_oct;
+
+	UTIL$ATOMIC_STORE(&s_wfpend, 1);
+
+	s_util$wfunlock ();
+
+	if ( a_torn )
+		UTIL$ATOMIC_STORE(&s_wftorn, 1);
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	The text of the write-failure summary of a snapshot of s_wfail, without the prefix:
+**	"%UTILS-W-LOGWRERR, <n> record(s) (<o> octets) were not written to the log, errno <e1> first, <e2> last,
+**	from <time> to <time>[, seq <a>..<b>]" and <LF>.  Fits UTIL$K_WFBODY whatever the numbers.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_out	- the output buffer, UTIL$K_WFBODY octets
+**	a_snap	- the snapshot of s_wfail
+**
+**  COMPLETION STATUS:
+**	The length of the text, octets.
+**--
+*/
+static	int	s_util$wfbody (
+		char		*a_out,
+	const UTIL$WFAIL	*a_snap
+		)
+{
+char	l_t1 [UTIL$K_PFXMAX], l_t2 [UTIL$K_PFXMAX];
+int	l_n, l_l1, l_l2;
+
+	l_l1 = s_util$tmtext (l_t1, a_snap->ns1);
+	l_l2 = s_util$tmtext (l_t2, a_snap->ns2);
+
+	l_n = snprintf (a_out, UTIL$K_WFBODY - 1,
+		"%%UTILS-W-LOGWRERR, %llu record(s) (%llu octets) were not written to the log, errno %d first, %d last, from %.*s to %.*s",
+		(unsigned long long) a_snap->recs, (unsigned long long) a_snap->octets, a_snap->err1, a_snap->err2, l_l1, l_t1, l_l2, l_t2);
+	l_n = $MIN(l_n, UTIL$K_WFBODY - 2);
+
+	if ( a_snap->hasseq )
+		{
+		l_n += snprintf (a_out + l_n, (size_t) (UTIL$K_WFBODY - 1 - l_n), ", seq %llu..%llu",
+			(unsigned long long) a_snap->seq1, (unsigned long long) a_snap->seq2);
+		l_n = $MIN(l_n, UTIL$K_WFBODY - 2);
+		}
+
+	a_out[l_n++] = '\n';
 
 	return	l_n;
 }
+
+/* Take the failures counted so far for a summary (the caller holds s_wfbusy): s_wfail starts again from zero */
+static	void	s_util$wftake (
+		UTIL$WFAIL	*a_snap
+		)
+{
+	s_util$wflock ();
+
+	*a_snap = s_wfail;
+	memset (&s_wfail, 0, sizeof(s_wfail));
+	UTIL$ATOMIC_STORE(&s_wfpend, 0);
+
+	s_util$wfunlock ();
+}
+
+/* The summary of <a_snap> did not go out: its failures go back in front of those counted since, for the next summary */
+static	void	s_util$wfback (
+	const UTIL$WFAIL	*a_snap
+		)
+{
+	if ( !a_snap->recs )
+		return;
+
+	s_util$wflock ();
+
+	if ( s_wfail.recs )
+		{
+		s_wfail.ns1 = a_snap->ns1;
+		s_wfail.err1 = a_snap->err1;
+
+		if ( a_snap->hasseq )
+			{
+			if ( !s_wfail.hasseq )
+				s_wfail.seq2 = a_snap->seq2;
+			s_wfail.seq1 = a_snap->seq1;
+			s_wfail.hasseq = 1;
+			}
+
+		s_wfail.recs += a_snap->recs;
+		s_wfail.octets += a_snap->octets;
+		}
+	else	s_wfail = *a_snap;
+
+	UTIL$ATOMIC_STORE(&s_wfpend, 1);
+
+	s_util$wfunlock ();
+}
+
+/* The summary went out */
+static	void	s_util$wfdone (void)
+{
+	s_util$wflock ();
+	s_wftot_sums++;
+	s_util$wfunlock ();
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Write a whole record to the log descriptor: a short write is continued, EINTR repeated.  With <a_nl>, the "\n"
+**	which ends a torn line goes in the same writev() just before the record: it never goes out alone, and nothing of
+**	another writer gets between it and the record.  A record which could not be written (in full) is counted
+**	(s_util$wfadd), a part of it written leaves the line to be ended; a "\n" which did not go out is wanted again.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_fd	- the descriptor
+**	a_buf	- the record
+**	a_len	- its length, octets
+**	a_nl	- 1: put "\n" before the record (the caller took s_wftorn)
+**
+**  COMPLETION STATUS:
+**	1 - written in full, 0 - not (counted).
+**--
+*/
+static	int	s_util$wrall (
+		int		a_fd,
+	const void		*a_buf,
+		size_t		a_len,
+		int		a_nl
+		)
+{
+const char *l_p = (const char *) a_buf;
+size_t	l_done = 0, l_total = a_len + (size_t) a_nl, l_rec;
+ssize_t	l_n;
+int	l_err;
+#ifndef	_WIN32
+struct iovec l_iov [2];
+#endif
+
+	while ( l_done < l_total )
+		{
+#ifndef	_WIN32
+		if ( l_done < (size_t) a_nl )
+			{
+			l_iov[0].iov_base = (void *) "\n";
+			l_iov[0].iov_len = 1;
+			l_iov[1].iov_base = (void *) l_p;
+			l_iov[1].iov_len = a_len;
+			l_n = writev (a_fd, l_iov, 2);
+			}
+		else	l_n = write (a_fd, l_p + (l_done - a_nl), (unsigned) (l_total - l_done));
+#else
+		l_n = (l_done < (size_t) a_nl) ? write (a_fd, "\n", 1) : write (a_fd, l_p + (l_done - a_nl), (unsigned) (l_total - l_done));
+#endif
+		if ( (0 > l_n) && (EINTR == errno) )
+			continue;
+
+		if ( 0 >= l_n )					/* A failure, or nothing written and no error: do not spin on it	*/
+			{
+			l_err = l_n ? errno : 0;
+			l_rec = (l_done > (size_t) a_nl) ? l_done - a_nl : 0;
+
+			if ( a_nl && !l_done )			/* The torn line is not ended yet	*/
+				UTIL$ATOMIC_STORE(&s_wftorn, 1);
+
+			s_util$wfadd (1, a_len - l_rec, l_err, l_rec ? 1 : 0, 0, 0, 0);
+			return	0;
+			}
+
+		l_done += (size_t) l_n;
+		}
+
+	return	1;
+}
+
+/* After a record went out in full: write the summary of the failures before it (synchronous output), one thread at a time */
+static	void	s_util$wflush (
+		int		a_fd
+		)
+{
+UTIL$WFAIL	l_snap;
+char		l_out [UTIL$K_PFXMAX + UTIL$K_WFBODY];
+int		l_len;
+ssize_t		l_n;
+
+	if ( !UTIL$ATOMIC_CAS(&s_wfbusy, 0, 1) )
+		return;						/* Another thread writes it			*/
+
+	s_util$wftake (&l_snap);
+
+	if ( l_snap.recs )
+		{
+		l_len = s_util$prefix (l_out);
+		l_len += s_util$wfbody (l_out + l_len, &l_snap);
+
+		/* Not s_util$wrall(): the summary is not a record of the caller and is not counted as one - it stays to be retried */
+		while ( (0 > (l_n = write (a_fd, l_out, (unsigned) l_len))) && (EINTR == errno) )
+			;
+
+		if ( (ssize_t) l_len == l_n )
+			s_util$wfdone ();
+		else	{
+			if ( l_n > 0 )
+				UTIL$ATOMIC_STORE(&s_wftorn, 1);
+			s_util$wfback (&l_snap);
+			}
+		}
+
+	UTIL$ATOMIC_STORE(&s_wfbusy, 0);
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	The synchronous output of one record: end a torn line first, write the record whole, count it when it fails,
+**	and after a record which went out write the summary of the failures before it.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_fd	- the log descriptor
+**	a_buf	- the record
+**	a_len	- its length, octets
+**--
+*/
+static	void	s_util$logwrite (
+		int		a_fd,
+	const void		*a_buf,
+		size_t		a_len
+		)
+{
+int	l_nl = UTIL$ATOMIC_LOAD(&s_wftorn) && UTIL$ATOMIC_CAS(&s_wftorn, 1, 0);
+
+	if ( s_util$wrall (a_fd, a_buf, a_len, l_nl) && UTIL$ATOMIC_LOAD(&s_wfpend) )
+		s_util$wflush (a_fd);
+}
+
+
+
+/*
+ * The event of a record: what s_util$logbegin() took at the call, for s_util$logsink().
+ */
+typedef struct util_logev_t {
+	struct timespec	ts;			/* The event time: CLOCK_REALTIME at the call (ring)		*/
+	unsigned	tid;			/* The caller's thread id					*/
+	unsigned	cond;			/* The condition value ($PUTMSG*), 0 for $LOG*, $TRACE ...	*/
+	unsigned	sev;			/* STS$K_* of the record					*/
+	const char	*fac;			/* The facility name of a $LOG* record, NULL otherwise		*/
+	int		pfxlen;			/* Octets at the start of the record kept for the prefix	*/
+	int		ring;			/* 1 - the prefix is not rendered, the record goes to the ring	*/
+} UTIL$LOGEV;
+
+#ifndef	_WIN32
+
+#include	<poll.h>
+#include	<signal.h>
+#include	<sys/socket.h>
+
+/*
+ * The log ring of TheWorks 50-3, stage 1.  The body of a record is formatted at the call into the ring; the prefix (time
+ * text, thread id) is rendered at the output from the event time kept in the record.  The ring is a byte ring of records,
+ * each a header and the body, contiguous, 8-aligned; a record which does not fit at the end leaves a PAD marker and goes
+ * to the start.  <lock> guards the positions, the sequence, the loss accounting and the counters of the input side;
+ * <olock> serialises the output: the staging buffer, the descriptor, one write-out at a time.  Lock order: <olock>, then
+ * <lock>.  <olock> is held only while writing out what can go without blocking - never across a wait (s_ring$wait()
+ * polls without it), so a drain, a fork() or __util$setlogfd() is never held up by a waiting ERROR record.
+ *
+ * Any thread may log: records of all threads go into the ring under <lock> (the order of the ring is the order of the
+ * sequence numbers).  The output is done by whoever calls __util$logdrain()/__util$logflush() - normally the loop thread
+ * of the daemon - and by an ERROR/FATAL record which waits for room.
+ */
+enum	{
+	UTIL$K_LR_REC = 1,			/* A record with a prefix					*/
+	UTIL$K_LR_RAW,				/* A line without a prefix: __util$out(), the lines of $DUMPHEX	*/
+	UTIL$K_LR_PAD				/* The rest of the ring up to its end is unused			*/
+};
+
+typedef struct util_logrec_t {
+	uint32_t	len;			/* The footprint in the ring, header included, a multiple of 8	*/
+	uint16_t	kind;			/* UTIL$K_LR_*							*/
+	uint16_t	bodylen;		/* Octets of the body (with its <LF>)				*/
+	uint32_t	tid;			/* The thread id						*/
+	uint32_t	cond;			/* The condition value, 0 - none				*/
+	uint64_t	seq;			/* The sequence number						*/
+	int64_t		ns;			/* The event time, ns since the Epoch (CLOCK_REALTIME)		*/
+} UTIL$LOGREC;
+
+/*
+ * The sizes and the defaults.  The body of a loss record: the head (about 240 octets with every number at its longest)
+ * and UTIL$K_LOSSTOP names of at most UTIL$K_LOSSNAME - 1 octets with a count each, and "others <n>": under 1100 octets,
+ * so it is never cut and its counts always add up.
+ */
+#define	UTIL$K_LR_HDR		((uint64_t) sizeof(UTIL$LOGREC))			/* 32 */
+#define	UTIL$K_LR_FOOT(blen)	((UTIL$K_LR_HDR + (uint64_t) (blen) + 7) & ~(uint64_t) 7)
+#define	UTIL$K_LOSSNAME		64							/* A name in a loss record, NUL included	*/
+#define	UTIL$K_LOSSBODY		1280							/* The body of a loss record, at most	*/
+#define	UTIL$K_LR_RFOOT(blen)	UTIL$K_LR_FOOT(UTIL$K_PFXMAX + (blen))		/* A record and its prefix, at most	*/
+#define	UTIL$K_LOSSFOOT		UTIL$K_LR_RFOOT(UTIL$K_LOSSBODY)
+#define	UTIL$K_RESERVE		(2 * UTIL$K_LOSSFOOT)		/* Kept free by the ordinary records: a loss record and a PAD	*/
+#define	UTIL$K_LOSSKEYS		16							/* Message codes counted one by one	*/
+#define	UTIL$K_LOSSTOP		8							/* ... of them, named in the record	*/
+#define	UTIL$K_STGSZ		(64 * 1024)						/* The staging buffer of the output	*/
+#define	UTIL$K_STGREC		2048							/* Records in it, at most		*/
+#define	UTIL$K_RINGMIN		(64 * 1024)
+#define	UTIL$K_RINGMAX		((uint64_t) 1 << 31)
+#define	UTIL$K_RINGDEF		(1024 * 1024)						/* Default ring size (owner's decision 8)	*/
+#define	UTIL$K_EXITMS		2000							/* Default exit flush limit, ms		*/
+#define	UTIL$K_WAITMS		1000							/* Default ERROR/FATAL wait, ms		*/
+#define	UTIL$K_POLLMS		100							/* The longest single poll() of a wait	*/
+
+enum	{
+	UTIL$K_FD_UNKNOWN = 0,			/* Not checked yet						*/
+	UTIL$K_FD_PLAIN,			/* A regular file or a block device: write() of all of it	*/
+	UTIL$K_FD_SOCK,				/* A stream socket: send(MSG_DONTWAIT)				*/
+	UTIL$K_FD_DGRAM,			/* A datagram or seqpacket socket (syslog, journald): one record per send()	*/
+	UTIL$K_FD_PIPE				/* A pipe, FIFO, terminal or other device: <= PIPE_BUF cut at a record end	*/
+};
+
+enum	{
+	UTIL$K_OUT_EMPTY = 0,			/* Everything is out						*/
+	UTIL$K_OUT_BLOCK,			/* The descriptor would block					*/
+	UTIL$K_OUT_MORE,			/* Progress: try again						*/
+	UTIL$K_OUT_FAIL				/* write() failed, the records are counted and dropped		*/
+};
+
+/* One message code (or facility and severity of a $LOG record) of the records not accepted */
+typedef struct util_losskey_t {
+	uint64_t	count;
+	uint32_t	cond;			/* The condition value, 0 - a $LOG* record: <fac> and <sev>	*/
+	uint32_t	sev;
+	char		fac [64];		/* The facility name, its first 63 octets (longer ones with the same start merge)	*/
+} UTIL$LOSSKEY;
+
+typedef struct util_lossacc_t {
+	uint64_t	count;			/* Records not accepted, 0 - no loss pending			*/
+	uint64_t	octets;			/* Their body octets						*/
+	uint64_t	seq1, seq2;		/* The first and the last sequence number			*/
+	int64_t		ns1, ns2;		/* The first and the last event time				*/
+	uint64_t	others;			/* Records of codes which found no slot in keys[]		*/
+	unsigned	nkeys;
+	UTIL$LOSSKEY	keys [UTIL$K_LOSSKEYS];
+} UTIL$LOSSACC;
+
+static struct util_logring_t {
+	pthread_mutex_t	lock;			/* The input side (see above)					*/
+	long		active;			/* Atomic: 1 - the records go through the ring			*/
+	long		atfork;			/* The fork handlers and the exit handler are registered	*/
+	long		stuck;			/* Atomic: a wait ran out of time and nothing went out since: no more waits	*/
+	unsigned	flags;			/* UTIL$M_LOGRING_*						*/
+	unsigned	exitms, waitms;		/* The limits of the exit flush and of an ERROR/FATAL wait	*/
+
+	/* Input side, under <lock> */
+	uint8_t		*buf;
+	uint64_t	size;			/* Octets of <buf>						*/
+	uint64_t	head, tail;		/* Running counts of the octets put and taken			*/
+	uint64_t	nrec;			/* Records in the ring						*/
+	uint64_t	seq;			/* The next sequence number					*/
+	uint64_t	hyst;			/* Free octets a loss record waits for (the hysteresis)		*/
+	UTIL$LOSSACC	loss;
+	UTIL$LOGSTAT	st;			/* The counters of the input side				*/
+
+	/* Output side: atomic counters, read by __util$logstat() without <olock> */
+	uint64_t	o_written, o_wroctets, o_partial, o_eagain;
+	uint64_t	o_fail, o_failoct;	/* Records of this ring not written (write() failed, ring ended), their octets	*/
+	long		stgpend;		/* Atomic: records in <stg> not written yet			*/
+
+	/* Output side, under <olock> */
+	char		*stg;			/* The rendered records, being written				*/
+	uint32_t	stglen, stgoff;		/* Octets in it, octets written					*/
+	uint32_t	stgn, stgw;		/* Records in it, records written in full			*/
+	int		stgnl;			/* 1 - <stg> starts with the "\n" which ends a torn line	*/
+	int32_t		stgsumi;		/* The index of the write-failure summary in <stg>, -1 - none	*/
+	uint32_t	stgend [UTIL$K_STGREC];	/* The end of each record in <stg>				*/
+	uint64_t	stgseq [UTIL$K_STGREC];	/* ... and its sequence number					*/
+	int		sumpend;		/* A write-failure summary is in the ring or in <stg>, not out yet	*/
+	uint64_t	sumseq;			/* ... its sequence number					*/
+	UTIL$WFAIL	sumsnap;		/* ... the snapshot it was built of				*/
+	int		wrok;			/* The last write succeeded: a write-failure summary may be built	*/
+	int		fd;			/* The descriptor <fdkind> was found for			*/
+	int		fdkind;			/* UTIL$K_FD_*							*/
+	int		wfd;			/* The descriptor written to: <fd>, or our own non-blocking one	*/
+	int		wown;			/* 1 - <wfd> is ours (closed by s_ring$fdreset())		*/
+	int		wpoll;			/* 1 - poll() POLLOUT before a write (UTIL$K_FD_PIPE, blocking)	*/
+	dev_t		fdev;			/* What was behind <fd>: a change is found before every write	*/
+	ino_t		fino;
+	mode_t		fmode;
+	int		fnb;			/* <fd> was in non-blocking mode				*/
+	int		fswitch;		/* __util$setlogfd()/__util$deflog() gave another descriptor	*/
+	UTIL$PFXCACHE	pfxc;			/* The date-time cache of the output				*/
+	uint64_t	donesq;			/* 1 + the sequence number of the last record which left <stg> (out, or failed)	*/
+
+	/* The crash dump (TheWorks 50-3, the owner's decision of 07-DEC-2026): read by the signal handler without a lock */
+	UTIL$PFXCACHE	ipfxc;			/* The date-time cache of the prefixes rendered at the call (<lock>)	*/
+	long		instore;		/* Atomic: a record is being stored (not committed yet)		*/
+	uint64_t	rtail;			/* Atomic: the ring position up to which the records are in <stg>	*/
+	pthread_mutex_t	olock;			/* The output side						*/
+	uintptr_t	owner;			/* Atomic: the key of the thread which holds <olock>, 0 - none (a hint)	*/
+	uint64_t	dumped, dumpoctets;	/* Atomic: what the crash dump wrote					*/
+	uint64_t	endleft;		/* Records counted as not written when the ring was switched off (<lock>)	*/
+} s_ring = { .lock = PTHREAD_MUTEX_INITIALIZER, .olock = PTHREAD_MUTEX_INITIALIZER, .wfd = -1, .stgsumi = -1 };
+
+static	long	s_crashing;			/* Atomic: the crash handler runs - the output stops, the handler writes	*/
+static	void	s_crash$handler (int a_sig, siginfo_t *a_si, void *a_uc);
+
+/* <lock> taken and let go */
+static inline void	s_ring$lock (void)
+{
+	pthread_mutex_lock (&s_ring.lock);
+}
+
+static inline void	s_ring$unlock (void)
+{
+	pthread_mutex_unlock (&s_ring.lock);
+}
+
+/* With the ring on? (for the clock of stage 0) */
+static	long	s_util$ringon (void)
+{
+	return	UTIL$ATOMIC_LOAD(&s_ring.active);
+}
+
+/* Free octets of the ring for a record of <a_foot> octets: with the PAD it may need at the end, 0 - it does not fit */
+static inline int	s_ring$fits (
+		uint64_t	a_foot
+		)
+{
+uint64_t l_pos = s_ring.head % s_ring.size, l_free = s_ring.size - (s_ring.head - s_ring.tail);
+uint64_t l_pad = (l_pos + a_foot > s_ring.size) ? s_ring.size - l_pos : 0;
+
+	return	l_free >= l_pad + a_foot;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Put a record into the ring (under <lock>; s_ring$fits(UTIL$K_LR_RFOOT(blen)) said it fits): the record is stored as
+**	the text it will be written as - the prefix is rendered here, with its sequence number - so the crash handler can
+**	write it as it is.  The record is committed by the store of <head> (release) after the text; <instore> tells the
+**	crash handler that a record was half stored.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_kind	- UTIL$K_LR_REC (a prefix is rendered) or UTIL$K_LR_RAW
+**	a_tid, a_cond, a_ns - the thread id, the condition value, the event time of the record
+**	a_body, a_blen	- the text after the prefix and its length
+**
+**  COMPLETION STATUS:
+**	The sequence number of the record.
+**--
+*/
+static	uint64_t	s_ring$store (
+		unsigned	a_kind,
+		unsigned	a_tid,
+		unsigned	a_cond,
+		int64_t		a_ns,
+	const char		*a_body,
+		unsigned	a_blen
+		)
+{
+uint64_t	l_foot, l_pos = s_ring.head % s_ring.size, l_used, l_head = s_ring.head, l_seq = __atomic_fetch_add (&s_ring.seq, 1, __ATOMIC_RELAXED);
+UTIL$LOGREC	*l_rec;
+char		l_pfx [UTIL$K_PFXMAX];
+int		l_pl = 0;
+struct timespec	l_ts;
+
+	if ( UTIL$K_LR_REC == a_kind )
+		{
+		l_ts.tv_sec = (time_t) (a_ns / 1000000000LL);
+		l_ts.tv_nsec = (long) (a_ns % 1000000000LL);
+		l_pl = s_util$pfxrender (l_pfx, &l_ts, a_tid, &s_ring.ipfxc, s_ring.flags, l_seq);
+		}
+
+	l_foot = UTIL$K_LR_FOOT(l_pl + a_blen);
+
+	__atomic_store_n (&s_ring.instore, 1, __ATOMIC_RELAXED);
+
+	if ( l_pos + l_foot > s_ring.size )		/* No room up to the end: a PAD there, the record at the start	*/
+		{
+		l_rec = (UTIL$LOGREC *) (s_ring.buf + l_pos);
+		l_rec->len = (uint32_t) (s_ring.size - l_pos);
+		l_rec->kind = UTIL$K_LR_PAD;
+		l_head += s_ring.size - l_pos;
+		l_pos = 0;
+		}
+
+	l_rec = (UTIL$LOGREC *) (s_ring.buf + l_pos);
+	l_rec->len = (uint32_t) l_foot;
+	l_rec->kind = (uint16_t) a_kind;
+	l_rec->bodylen = (uint16_t) (l_pl + a_blen);
+	l_rec->tid = a_tid;
+	l_rec->cond = a_cond;
+	l_rec->seq = l_seq;
+	l_rec->ns = a_ns;
+	memcpy (l_rec + 1, l_pfx, (size_t) l_pl);
+	memcpy ((char *) (l_rec + 1) + l_pl, a_body, a_blen);
+
+	__atomic_store_n (&s_ring.head, l_head + l_foot, __ATOMIC_RELEASE);	/* Committed	*/
+
+	if ( a_ns > __atomic_load_n (&s_util$lastns, __ATOMIC_RELAXED) )
+		__atomic_store_n (&s_util$lastns, a_ns, __ATOMIC_RELAXED);	/* Under <lock>: no other writer	*/
+	__atomic_store_n (&s_ring.instore, 0, __ATOMIC_RELEASE);
+	s_ring.nrec++;
+	s_ring.st.accepted++;
+
+	l_used = s_ring.head - s_ring.tail;
+	if ( l_used > s_ring.st.hiwat )
+		s_ring.st.hiwat = l_used;
+
+	return	l_seq;
+}
+
+/* Count a record which is not accepted (under <lock>): the loss accounting, its own sequence number */
+static	void	s_ring$lossadd (
+	const UTIL$LOGEV	*a_ev,
+		unsigned	a_blen,
+		int64_t		a_ns
+		)
+{
+UTIL$LOSSACC	*l_la = &s_ring.loss;
+UTIL$LOSSKEY	*l_k;
+unsigned	l_i;
+uint64_t	l_seq = __atomic_fetch_add (&s_ring.seq, 1, __ATOMIC_RELAXED);
+const char	*l_fac = (a_ev->fac && !a_ev->cond) ? a_ev->fac : "";
+
+	if ( !l_la->count )
+		{
+		l_la->seq1 = l_seq;
+		l_la->ns1 = a_ns;
+		}
+
+	l_la->seq2 = l_seq;
+	l_la->ns2 = a_ns;
+	l_la->count++;
+	l_la->octets += a_blen;
+	s_ring.st.lost++;
+	s_ring.st.lostoctets += a_blen;
+
+	for ( l_i = 0; l_i < l_la->nkeys; l_i++ )
+		{
+		l_k = &l_la->keys[l_i];
+
+		if ( a_ev->cond ? (l_k->cond == a_ev->cond)
+			: (!l_k->cond && (l_k->sev == a_ev->sev) && !strncmp(l_k->fac, l_fac, sizeof(l_k->fac) - 1)) )
+			{
+			l_k->count++;
+			return;
+			}
+		}
+
+	if ( l_la->nkeys >= UTIL$K_LOSSKEYS )
+		{
+		l_la->others++;
+		return;
+		}
+
+	l_k = &l_la->keys[l_la->nkeys++];
+	l_k->count = 1;
+	l_k->cond = a_ev->cond;
+	l_k->sev = a_ev->sev;
+	strncpy (l_k->fac, l_fac, sizeof(l_k->fac) - 1);
+	l_k->fac[sizeof(l_k->fac) - 1] = '\0';
+}
+
+/* The name of a loss key into <a_out> (UTIL$K_LOSSNAME octets): FAC-MNEMONIC, %X<code> without a mnemonic, FAC-S of a $LOG record; cut to the field */
+static	int	s_ring$keyname (
+		char		*a_out,
+	const UTIL$LOSSKEY	*a_k
+		)
+{
+EMSG_RECORD *l_mr;
+int	l_n;
+
+	if ( !a_k->cond )
+		l_n = snprintf (a_out, UTIL$K_LOSSNAME, "%s-%c", a_k->fac[0] ? a_k->fac : "NONAME", s_severity[a_k->sev & 7]);
+	else if ( (1 & __util$getmsg (a_k->cond, &l_mr)) && l_mr->mnemonic && *l_mr->mnemonic )
+		l_n = snprintf (a_out, UTIL$K_LOSSNAME, "%s-%s", (l_mr->facname && *l_mr->facname) ? l_mr->facname : "NONAME", l_mr->mnemonic);
+	else	l_n = snprintf (a_out, UTIL$K_LOSSNAME, "%%X%08X", a_k->cond);
+
+	return	$MIN(l_n, UTIL$K_LOSSNAME - 1);
+}
+
+/* Order of the loss keys for the record: the most frequent first */
+static	int	s_ring$keycmp (
+	const void	*a_k1,
+	const void	*a_k2
+		)
+{
+const UTIL$LOSSKEY *l_k1 = a_k1, *l_k2 = a_k2;
+
+	return	(l_k1->count < l_k2->count) ? 1 : (l_k1->count > l_k2->count) ? -1 : 0;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	The text of the pending loss record (under <lock>): "%UTILS-W-LOGLOST, <n> records (<o> octets) not accepted,
+**	the log ring was full: seq <first>..<last>, <time>..<time>: <FAC-MNEMONIC n>, ..., others <n>" and <LF>.
+**	UTIL$K_LOSSBODY is enough for every number at its longest: the text is never cut, the counts add up to <n>.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_body	- the output buffer, UTIL$K_LOSSBODY octets
+**
+**  COMPLETION STATUS:
+**	The length of the text, octets.
+**--
+*/
+static	int	s_ring$lossbody (
+		char		*a_body
+		)
+{
+UTIL$LOSSACC	*l_la = &s_ring.loss;
+char		l_t1 [UTIL$K_PFXMAX], l_t2 [UTIL$K_PFXMAX], l_name [UTIL$K_LOSSNAME];
+UTIL$LOSSKEY	l_keys [UTIL$K_LOSSKEYS];
+uint64_t	l_others = l_la->others;
+int		l_n, l_l1, l_l2, l_ln;
+unsigned	l_i;
+
+	l_l1 = s_util$tmtext (l_t1, l_la->ns1);
+	l_l2 = s_util$tmtext (l_t2, l_la->ns2);
+
+	l_n = snprintf (a_body, UTIL$K_LOSSBODY, "%%UTILS-W-LOGLOST, %llu record(s) (%llu octets) not accepted, the log ring was full: "
+		"seq %llu..%llu, %.*s..%.*s:", (unsigned long long) l_la->count, (unsigned long long) l_la->octets,
+		(unsigned long long) l_la->seq1, (unsigned long long) l_la->seq2, l_l1, l_t1, l_l2, l_t2);
+
+	memcpy (l_keys, l_la->keys, l_la->nkeys * sizeof(l_keys[0]));
+	qsort (l_keys, l_la->nkeys, sizeof(l_keys[0]), s_ring$keycmp);
+
+	for ( l_i = 0; l_i < l_la->nkeys; l_i++ )
+		{
+		if ( l_i >= UTIL$K_LOSSTOP )
+			{
+			l_others += l_keys[l_i].count;
+			continue;
+			}
+
+		l_ln = s_ring$keyname (l_name, &l_keys[l_i]);
+		l_n += snprintf (a_body + l_n, (size_t) (UTIL$K_LOSSBODY - l_n), "%s %.*s %llu", l_i ? "," : "", l_ln, l_name,
+			(unsigned long long) l_keys[l_i].count);
+		}
+
+	if ( l_others )
+		l_n += snprintf (a_body + l_n, (size_t) (UTIL$K_LOSSBODY - l_n), "%s others %llu", l_la->nkeys ? "," : "",
+			(unsigned long long) l_others);
+
+	a_body[l_n++] = '\n';				/* Below UTIL$K_LOSSBODY - 1 by the sizes above	*/
+
+	return	l_n;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Put the pending loss record into the ring, at the gap, if there are at least <a_extra> octets free besides it
+**	(under <lock>).  The record is built here, by the writer (s_ring$lossbody()).
+**
+**  FORMAL PARAMETERS:
+**
+**	a_extra	- free octets to leave besides the loss record (the hysteresis, or the room of the record which follows)
+**
+**  COMPLETION STATUS:
+**	1 - no loss is pending (any more), 0 - the loss record is still pending.
+**--
+*/
+static	int	s_ring$lossput (
+		uint64_t	a_extra
+		)
+{
+char		l_body [UTIL$K_LOSSBODY];
+struct timespec	l_ts;
+int		l_n;
+
+	if ( !s_ring.loss.count )
+		return	1;
+
+	if ( !s_ring$fits (UTIL$K_LOSSFOOT + a_extra) )
+		return	0;
+
+	l_n = s_ring$lossbody (l_body);
+	s_ring$store (UTIL$K_LR_REC, s_util$gettid (), UTIL$_LOGLOST, s_util$nowns(&l_ts), l_body, (unsigned) l_n);
+	s_ring.st.lossrecs++;
+
+	memset (&s_ring.loss, 0, sizeof(s_ring.loss));
+
+	return	1;
+}
+
+/* Forget the kind of the log descriptor (a new one, the ring ends): our own descriptor of it is closed (under <olock>) */
+static	void	s_ring$fdreset (void)
+{
+	if ( s_ring.wown && (0 <= s_ring.wfd) )
+		close (s_ring.wfd);
+
+	s_ring.wfd = -1;
+	s_ring.wown = 0;
+	s_ring.fdkind = UTIL$K_FD_UNKNOWN;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	The kind of the log descriptor and how to write to it (under <olock>), checked before every write: what is behind
+**	the descriptor (device, inode, type) and its non-blocking mode are compared with what was found the time before, so
+**	a dup2() over it, or a close() and an open() of another object into its number, is seen at the next write; a record
+**	which went out in part to the old object is written whole to the new one.
+**	- A regular file, a block device: write() of all that waits.
+**	- A stream socket: send(MSG_DONTWAIT).
+**	- A datagram or seqpacket socket (syslog, journald): send(MSG_DONTWAIT) of one record at a time.
+**	- A pipe, a FIFO, a terminal, another device: at most PIPE_BUF octets cut at a record end, so a record is not torn
+**	  by another writer of the same pipe.  The write never blocks: in non-blocking mode (somebody else set it) - as it
+**	  is; on Linux - through a non-blocking descriptor of our own, opened through /proc/self/fd/<n> (a new open file
+**	  description: the flag does not reach the shell or the terminal which share the inherited one); elsewhere only
+**	  after poll() said POLLOUT - which does not block for a pipe and may still block for a terminal with less room
+**	  than the piece.  O_NONBLOCK is never set on the inherited descriptor.
+**
+**  COMPLETION STATUS:
+**	UTIL$K_FD_*.
+**--
+*/
+static	int	s_ring$fdkind (void)
+{
+struct stat l_st;
+int	l_fl, l_ok, l_nb, l_type = 0;
+socklen_t l_tl = sizeof(l_type);
+uint32_t l_start;
+
+	l_ok = !fstat (g_logoutput, &l_st);
+	l_fl = fcntl (g_logoutput, F_GETFL);
+	l_nb = (0 <= l_fl) && (l_fl & O_NONBLOCK);
+
+	if ( (s_ring.fdkind != UTIL$K_FD_UNKNOWN) && (s_ring.fd == g_logoutput) && l_ok && (l_st.st_dev == s_ring.fdev)
+		&& (l_st.st_ino == s_ring.fino) && ((l_st.st_mode & S_IFMT) == s_ring.fmode) && (l_nb == s_ring.fnb) )
+		return	s_ring.fdkind;
+
+	/* Another object: a record which went out in part to the old one goes whole to the new one (the old one keeps a torn
+	** line, there is nothing to end it with there); a "\n" for the old torn line is not wanted by the new one
+	*/
+	if ( ((s_ring.fdkind != UTIL$K_FD_UNKNOWN) && ((s_ring.fd != g_logoutput) || !l_ok || (l_st.st_dev != s_ring.fdev)
+		|| (l_st.st_ino != s_ring.fino) || ((l_st.st_mode & S_IFMT) != s_ring.fmode))) || s_ring.fswitch )
+		{
+		/* Only another object: a change of O_NONBLOCK alone is the same stream, a record started there goes on there	*/
+		l_start = s_ring.stgw ? s_ring.stgend[s_ring.stgw - 1] : 0;
+
+		if ( !s_ring.stgw && s_ring.stgnl )
+			{
+			s_ring.stgoff = $MAX(s_ring.stgoff, 1);
+			l_start = 1;
+			}
+
+		if ( (s_ring.stgw < s_ring.stgn) && (s_ring.stgoff > l_start) )
+			s_ring.stgoff = l_start;
+		}
+
+	s_ring.fswitch = 0;
+	s_ring$fdreset ();
+	s_ring.fd = s_ring.wfd = g_logoutput;
+	s_ring.wpoll = 0;
+	s_ring.fnb = l_nb;
+
+	if ( !l_ok )					/* A bad descriptor: write() says what it is, the next write looks again	*/
+		{
+		s_ring.fmode = 0;
+		return	s_ring.fdkind = UTIL$K_FD_PLAIN;
+		}
+
+	s_ring.fdev = l_st.st_dev;
+	s_ring.fino = l_st.st_ino;
+	s_ring.fmode = l_st.st_mode & S_IFMT;
+
+	if ( S_ISREG(l_st.st_mode) || S_ISBLK(l_st.st_mode) )
+		return	s_ring.fdkind = UTIL$K_FD_PLAIN;
+
+	if ( S_ISSOCK(l_st.st_mode) )
+		return	s_ring.fdkind = (!getsockopt (s_ring.fd, SOL_SOCKET, SO_TYPE, &l_type, &l_tl) && ((SOCK_DGRAM == l_type) || (SOCK_SEQPACKET == l_type)))
+			? UTIL$K_FD_DGRAM : UTIL$K_FD_SOCK;
+
+	s_ring.fdkind = UTIL$K_FD_PIPE;
+
+	/* Already non-blocking; or not open for writing (the read end of a pipe): not opened again - the write gives its own
+	** error, counted as any other
+	*/
+	if ( l_nb || (0 > l_fl) || ((O_WRONLY != (l_fl & O_ACCMODE)) && (O_RDWR != (l_fl & O_ACCMODE))) )
+		return	s_ring.fdkind;
+
+#ifdef	__linux__
+	{
+	char	l_path [32];
+	int	l_wfd;
+
+	snprintf (l_path, sizeof(l_path), "/proc/self/fd/%d", s_ring.fd);
+
+	if ( 0 <= (l_wfd = open (l_path, O_WRONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC)) )
+		{
+		s_ring.wfd = l_wfd;
+		s_ring.wown = 1;
+
+		return	s_ring.fdkind;
+		}
+	}
+#endif
+
+	s_ring.wpoll = 1;
+
+	return	s_ring.fdkind;
+}
+
+/* The summary in <stg> did not go out: its counts go back (the record itself is counted as not written by the caller) */
+static	void	s_ring$sumback (void)
+{
+	if ( !s_ring.sumpend )
+		return;
+
+	s_util$wfback (&s_ring.sumsnap);
+	s_ring.sumpend = 0;
+	s_ring.stgsumi = -1;
+	UTIL$ATOMIC_STORE(&s_wfbusy, 0);
+}
+
+/* A write of the staging buffer failed (not EAGAIN/EINTR): its records not written are counted and dropped (under <olock>) */
+static	void	s_ring$stgfail (
+		int		a_err
+		)
+{
+uint32_t	l_first = s_ring.stgw, l_start = l_first ? s_ring.stgend[l_first - 1] : 0;
+
+	/* The "\n" which was to end a torn line did not go out: the line is still torn	*/
+	if ( s_ring.stgnl && !s_ring.stgoff )
+		UTIL$ATOMIC_STORE(&s_wftorn, 1);
+
+	if ( s_ring.stgnl && !l_first )
+		l_start = 1;
+
+	if ( (s_ring.stgsumi >= 0) && ((uint32_t) s_ring.stgsumi >= l_first) )
+		s_ring$sumback ();
+
+	if ( s_ring.stgn > l_first )
+		{
+		s_util$wfadd (s_ring.stgn - l_first, s_ring.stglen - $MAX(s_ring.stgoff, l_start), a_err, s_ring.stgoff > l_start,
+			s_ring.stgseq[l_first], s_ring.stgseq[s_ring.stgn - 1], 1);
+		__atomic_add_fetch (&s_ring.o_fail, s_ring.stgn - l_first, __ATOMIC_RELAXED);
+		__atomic_add_fetch (&s_ring.o_failoct, s_ring.stglen - $MAX(s_ring.stgoff, l_start), __ATOMIC_RELAXED);
+		}
+
+	if ( s_ring.stgn )
+		s_ring.donesq = s_ring.stgseq[s_ring.stgn - 1] + 1;
+	s_ring.stgoff = s_ring.stglen;
+	s_ring.stgw = s_ring.stgn;
+	s_ring.wrok = 0;
+	__atomic_store_n (&s_ring.stgpend, 0, __ATOMIC_RELAXED);
+}
+
+/*
+ * A datagram socket refused one record (EMSGSIZE, ECONNREFUSED, ENOBUFS ...): that record is counted as not written and the
+ * next one is tried - a datagram is all or nothing, the records after it are not touched.  (Under <olock>.)
+ */
+static	void	s_ring$dgfail (
+		int		a_err
+		)
+{
+uint32_t	l_i = s_ring.stgw, l_start = l_i ? s_ring.stgend[l_i - 1] : 0;
+
+	if ( (s_ring.stgsumi >= 0) && ((uint32_t) s_ring.stgsumi == l_i) )
+		s_ring$sumback ();
+
+	s_util$wfadd (1, s_ring.stgend[l_i] - $MAX(s_ring.stgoff, l_start), a_err, 0, s_ring.stgseq[l_i], s_ring.stgseq[l_i], 1);
+	__atomic_add_fetch (&s_ring.o_fail, 1, __ATOMIC_RELAXED);
+	__atomic_add_fetch (&s_ring.o_failoct, s_ring.stgend[l_i] - $MAX(s_ring.stgoff, l_start), __ATOMIC_RELAXED);
+
+	s_ring.donesq = s_ring.stgseq[l_i] + 1;
+	s_ring.stgoff = s_ring.stgend[l_i];
+	s_ring.stgw++;
+	__atomic_store_n (&s_ring.stgpend, (long) (s_ring.stgn - s_ring.stgw), __ATOMIC_RELAXED);
+}
+
+/* How many octets from <stgoff> to write to a pipe or a terminal: whole records up to PIPE_BUF, or PIPE_BUF of a longer one */
+static	size_t	s_ring$piece (void)
+{
+size_t		l_len = 0, l_lim = s_ring.stgoff + PIPE_BUF;
+uint32_t	l_i;
+
+	for ( l_i = s_ring.stgw; (l_i < s_ring.stgn) && (s_ring.stgend[l_i] <= l_lim); l_i++ )
+		l_len = s_ring.stgend[l_i] - s_ring.stgoff;
+
+	if ( !l_len )					/* The record in hand is longer than PIPE_BUF	*/
+		l_len = $MIN((size_t) (s_ring.stglen - s_ring.stgoff), (size_t) PIPE_BUF);
+
+	return	l_len;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	One write of the staging buffer, the way s_ring$fdkind() says, without blocking.  A partial write is remembered.
+**	(Under <olock>.)
+**
+**  COMPLETION STATUS:
+**	UTIL$K_OUT_BLOCK - the descriptor would block; UTIL$K_OUT_MORE - progress made; UTIL$K_OUT_FAIL - write() failed,
+**	the records of the buffer are counted (s_ring$stgfail) and dropped.
+**--
+*/
+static	int	s_ring$write (void)
+{
+const char	*l_p;
+size_t		l_len;
+ssize_t		l_n;
+struct pollfd	l_pfd;
+int		l_kind;
+
+	if ( UTIL$ATOMIC_LOAD(&s_crashing) )		/* The crash handler writes now	*/
+		return	UTIL$K_OUT_BLOCK;
+
+	l_kind = s_ring$fdkind ();			/* First: a new object behind the descriptor moves <stgoff> back	*/
+	l_p = s_ring.stg + s_ring.stgoff;
+	l_len = s_ring.stglen - s_ring.stgoff;
+
+	switch ( l_kind )
+		{
+		case UTIL$K_FD_SOCK:
+			l_n = send (s_ring.wfd, l_p, l_len, MSG_DONTWAIT);
+			break;
+
+		case UTIL$K_FD_DGRAM:
+			if ( !s_ring.stgw && s_ring.stgnl && !s_ring.stgoff )
+				s_ring.stgoff = 1;			/* No torn line in a datagram: the "\n" is not sent	*/
+
+			l_p = s_ring.stg + s_ring.stgoff;
+			l_len = s_ring.stgend[s_ring.stgw] - s_ring.stgoff;
+			l_n = send (s_ring.wfd, l_p, l_len, MSG_DONTWAIT);
+			break;
+
+		case UTIL$K_FD_PIPE:
+			if ( s_ring.wpoll )
+				{
+				l_pfd.fd = s_ring.fd;
+				l_pfd.events = POLLOUT;
+				l_pfd.revents = 0;
+
+				if ( 0 >= poll (&l_pfd, 1, 0) )
+					{
+					__atomic_add_fetch (&s_ring.o_eagain, 1, __ATOMIC_RELAXED);
+					return	UTIL$K_OUT_BLOCK;
+					}
+				}
+
+			l_len = s_ring$piece ();
+			l_n = write (s_ring.wfd, l_p, l_len);
+			break;
+
+		default:
+			l_n = write (s_ring.wfd, l_p, l_len);
+		}
+
+	if ( 0 > l_n )
+		{
+		if ( EINTR == errno )
+			return	UTIL$K_OUT_MORE;
+
+		if ( (EAGAIN == errno) || (EWOULDBLOCK == errno) )
+			{
+			__atomic_add_fetch (&s_ring.o_eagain, 1, __ATOMIC_RELAXED);
+			return	UTIL$K_OUT_BLOCK;
+			}
+
+		if ( UTIL$K_FD_DGRAM == l_kind )
+			{
+			s_ring$dgfail (errno);			/* A datagram: only this record is lost	*/
+			return	UTIL$K_OUT_MORE;
+			}
+
+		s_ring$stgfail (errno);
+		return	UTIL$K_OUT_FAIL;
+		}
+
+	if ( !l_n )
+		{
+		__atomic_add_fetch (&s_ring.o_eagain, 1, __ATOMIC_RELAXED);
+		return	UTIL$K_OUT_BLOCK;
+		}
+
+	s_ring.stgoff += (uint32_t) l_n;
+	s_ring.wrok = 1;
+	__atomic_add_fetch (&s_ring.o_wroctets, (uint64_t) l_n, __ATOMIC_RELAXED);
+
+	if ( (size_t) l_n < l_len )				/* Less than asked: the rest goes with the next write	*/
+		__atomic_add_fetch (&s_ring.o_partial, 1, __ATOMIC_RELAXED);
+
+	while ( (s_ring.stgw < s_ring.stgn) && (s_ring.stgend[s_ring.stgw] <= s_ring.stgoff) )
+		{
+		if ( (int32_t) s_ring.stgw == s_ring.stgsumi )	/* The write-failure summary is out	*/
+			{
+			s_util$wfdone ();
+			s_ring.sumpend = 0;
+			s_ring.stgsumi = -1;
+			UTIL$ATOMIC_STORE(&s_wfbusy, 0);
+			}
+
+		__atomic_add_fetch (&s_ring.o_written, 1, __ATOMIC_RELAXED);
+		s_ring.donesq = s_ring.stgseq[s_ring.stgw] + 1;
+		s_ring.stgw++;
+		__atomic_store_n (&s_ring.stgpend, (long) (s_ring.stgn - s_ring.stgw), __ATOMIC_RELAXED);
+		}
+
+	/* The consumer moves: an ERROR/FATAL may wait for it again */
+	if ( UTIL$ATOMIC_LOAD(&s_ring.stuck) )
+		UTIL$ATOMIC_STORE(&s_ring.stuck, 0);
+
+	return	UTIL$K_OUT_MORE;
+}
+
+/*
+ * The write-failure summary goes into the ring as an ordinary record, under <lock>: its sequence number is in the order of
+ * the ring.  Only after a write which succeeded (a summary into a descriptor which fails would fail too), one at a time
+ * (s_wfbusy is held until it is out or given back).  (Under <olock>.)
+ */
+static	void	s_ring$sumput (void)
+{
+char		l_body [UTIL$K_WFBODY];
+struct timespec	l_ts;
+int		l_n;
+
+	if ( !s_ring.wrok || s_ring.sumpend || !UTIL$ATOMIC_LOAD(&s_wfpend) || !UTIL$ATOMIC_CAS(&s_wfbusy, 0, 1) )
+		return;
+
+	s_util$wftake (&s_ring.sumsnap);
+
+	if ( !s_ring.sumsnap.recs )
+		{
+		UTIL$ATOMIC_STORE(&s_wfbusy, 0);
+		return;
+		}
+
+	l_n = s_util$wfbody (l_body, &s_ring.sumsnap);
+
+	s_ring$lock ();
+
+	if ( s_ring$fits (UTIL$K_LR_RFOOT(l_n)) )
+		{
+		s_ring.sumseq = s_ring$store (UTIL$K_LR_REC, s_util$gettid (), UTIL$_LOGWRERR, s_util$nowns (&l_ts), l_body, (unsigned) l_n);
+		s_ring.sumpend = 1;
+		s_ring$unlock ();
+
+		return;
+		}
+
+	s_ring$unlock ();
+
+	s_util$wfback (&s_ring.sumsnap);
+	UTIL$ATOMIC_STORE(&s_wfbusy, 0);
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Fill the empty staging buffer: the "\n" which ends a torn line, if any; the pending loss record, when there is room
+**	for it and <a_hyst> octets more; then the records of the ring up to <a_limit>, as many as fit.  The records are copied
+**	outside <lock>: the producers write only into the free part.  (Under <olock>.)
+**
+**  FORMAL PARAMETERS:
+**
+**	a_hyst	- free octets the loss record waits for besides itself
+**	a_nosum	- 1: no write-failure summary now (a write has just failed - it would fail again at once)
+**	a_limit	- the ring position (a value of <head>) not to go past: what s_ring$out() saw at its start
+**
+**  COMPLETION STATUS:
+**	The number of records put into the staging buffer.
+**--
+*/
+static	unsigned	s_ring$fill (
+		uint64_t	a_hyst,
+		int		a_nosum,
+		uint64_t	a_limit
+		)
+{
+uint64_t	l_tail, l_head, l_n = 0;
+UTIL$LOGREC	*l_rec;
+uint8_t		*l_buf;
+uint64_t	l_size;
+
+	s_ring.stglen = s_ring.stgoff = s_ring.stgn = s_ring.stgw = 0;
+	s_ring.stgnl = 0;
+	s_ring.stgsumi = -1;
+
+	if ( !a_nosum )
+		s_ring$sumput ();
+
+	s_ring$lock ();
+	s_ring$lossput (a_hyst);
+	l_tail = s_ring.tail;
+	l_head = $MIN(s_ring.head, a_limit);
+	__atomic_store_n (&s_ring.rtail, l_tail, __ATOMIC_RELEASE);
+	s_ring$unlock ();
+
+	if ( (l_tail < l_head) && UTIL$ATOMIC_CAS(&s_wftorn, 1, 0) )
+		{
+		s_ring.stg[s_ring.stglen++] = '\n';		/* It goes out with the first record	*/
+		s_ring.stgnl = 1;
+		}
+
+	l_buf = s_ring.buf;
+	l_size = s_ring.size;
+
+	while ( l_tail < l_head )
+		{
+		l_rec = (UTIL$LOGREC *) (l_buf + (l_tail % l_size));
+
+		if ( UTIL$K_LR_PAD == l_rec->kind )
+			{
+			l_tail += l_rec->len;
+			continue;
+			}
+
+		if ( (s_ring.stgn >= UTIL$K_STGREC) || (s_ring.stglen + l_rec->bodylen > UTIL$K_STGSZ) )
+			break;
+
+		if ( s_ring.sumpend && (s_ring.sumseq == l_rec->seq) )
+			s_ring.stgsumi = (int32_t) s_ring.stgn;
+
+		memcpy (s_ring.stg + s_ring.stglen, l_rec + 1, l_rec->bodylen);
+		s_ring.stglen += l_rec->bodylen;
+		s_ring.stgend[s_ring.stgn] = s_ring.stglen;
+		s_ring.stgseq[s_ring.stgn] = l_rec->seq;
+		s_ring.stgn++;
+
+		l_tail += l_rec->len;
+		l_n++;
+		__atomic_store_n (&s_ring.rtail, l_tail, __ATOMIC_RELEASE);	/* For the crash dump: in <stg> up to here	*/
+		}
+
+	if ( !s_ring.stgn && s_ring.stgnl )			/* Only PADs: the "\n" waits for a record	*/
+		{
+		s_ring.stglen = 0;
+		s_ring.stgnl = 0;
+		UTIL$ATOMIC_STORE(&s_wftorn, 1);
+		}
+
+	/* The records leave the ring and arrive in <stg> in one step: __util$logfd() never sees them in neither	*/
+	s_ring$lock ();
+	s_ring.tail = l_tail;
+	if ( l_n > s_ring.nrec )				/* Never below 0: counted, not wrapped	*/
+		{
+		s_ring.st.internal++;
+		l_n = s_ring.nrec;
+		}
+	s_ring.nrec -= l_n;
+	__atomic_store_n (&s_ring.stgpend, (long) s_ring.stgn, __ATOMIC_RELAXED);
+	s_ring$unlock ();
+
+	return	s_ring.stgn;
+}
+
+/*
+ * <olock>: a mutex.  Next to it the key of the thread which holds it (<owner>, sequentially consistent): the crash handler
+ * reads it to know whether a thread is writing the ring out (it waits for it, at most 200 ms), s_ring$mine() to know that
+ * the caller's own output is under it (a handler of the program which logs there writes synchronously).  A siglongjmp()
+ * out of the library is not supported: the mutex would stay held.  Nor is exit() from a signal handler which interrupted
+ * a log call (exit() is not async-signal-safe; its exit handler takes these locks): leave such a handler by _exit(), and
+ * call __util$logcrash() before it for a fatal signal.
+ */
+static	void	s_ring$olock (void)
+{
+	pthread_mutex_lock (&s_ring.olock);
+	__atomic_store_n (&s_ring.owner, s_util$tkey (), __ATOMIC_SEQ_CST);
+}
+
+static	int	s_ring$otrylock (void)
+{
+	if ( pthread_mutex_trylock (&s_ring.olock) )
+		return	0;
+
+	__atomic_store_n (&s_ring.owner, s_util$tkey (), __ATOMIC_SEQ_CST);
+
+	return	1;
+}
+
+static	void	s_ring$ounlock (void)
+{
+	__atomic_store_n (&s_ring.owner, 0, __ATOMIC_SEQ_CST);
+	pthread_mutex_unlock (&s_ring.olock);
+}
+
+static inline int	s_ring$mine (void)
+{
+	return	__atomic_load_n (&s_ring.owner, __ATOMIC_SEQ_CST) == s_util$tkey ();
+}
+
+/* After a crash dump the ring is closed for good: the records are written synchronously, the output does nothing */
+static inline int	s_ring$closed (void)
+{
+long	l_st = __atomic_load_n (&s_crashing, __ATOMIC_SEQ_CST);
+
+	return	(1 == l_st) || (2 == l_st);		/* UTIL$K_CR_DUMP, UTIL$K_CR_CLOSED - not ENDING	*/
+}
+
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Write out what can go out without blocking, up to the end of the ring as it is at the start of the call: a writer
+**	which keeps logging does not keep it here.  The rest of the staging buffer first, then the ring, a staging buffer at a
+**	time.  During or after a crash dump (the ring is closed): nothing.  (Under <olock>.)
+**
+**  FORMAL PARAMETERS:
+**
+**	a_hyst	- free octets a pending loss record waits for besides itself
+**
+**  COMPLETION STATUS:
+**	UTIL$K_OUT_EMPTY - all out up to the end seen at the start; UTIL$K_OUT_BLOCK - the descriptor would block.
+**--
+*/
+static	int	s_ring$out (
+		uint64_t	a_hyst
+		)
+{
+int		l_rc, l_nosum = 0;
+uint64_t	l_limit;
+
+	if ( s_ring$closed () )
+		return	UTIL$K_OUT_BLOCK;			/* A dump writes, or wrote: the ring is closed	*/
+
+	s_ring$lock ();
+	l_limit = s_ring.head;
+	s_ring$unlock ();
+
+	for ( ;; )
+		{
+		if ( s_ring.stgoff < s_ring.stglen )
+			{
+			if ( UTIL$K_OUT_BLOCK == (l_rc = s_ring$write ()) )
+				return	UTIL$K_OUT_BLOCK;
+
+			l_nosum |= (UTIL$K_OUT_FAIL == l_rc);
+			continue;
+			}
+
+		if ( !s_ring$fill (a_hyst, l_nosum, l_limit) )
+			return	UTIL$K_OUT_EMPTY;
+		}
+}
+
+/* Milliseconds left until <a_end> (CLOCK_MONOTONIC ns), 0 - none */
+static	int	s_ring$msleft (
+		int64_t		a_end
+		)
+{
+struct timespec l_ts;
+int64_t	l_now;
+
+	clock_gettime (CLOCK_MONOTONIC, &l_ts);
+	l_now = (int64_t) l_ts.tv_sec * 1000000000LL + l_ts.tv_nsec;
+
+	return	(l_now >= a_end) ? 0 : (int) ((a_end - l_now + 999999) / 1000000);
+}
+
+static	int64_t	s_ring$deadline (
+		unsigned	a_ms
+		)
+{
+struct timespec l_ts;
+
+	clock_gettime (CLOCK_MONOTONIC, &l_ts);
+
+	return	(int64_t) l_ts.tv_sec * 1000000000LL + l_ts.tv_nsec + (int64_t) a_ms * 1000000LL;
+}
+
+/* Wait for the descriptor (UTIL$K_OUT_BLOCK) or a moment, at most <a_ms>; without any lock */
+static	void	s_ring$pause (
+		int		a_rc,
+		int		a_ms
+		)
+{
+struct pollfd	l_pfd;
+
+	l_pfd.fd = g_logoutput;
+	l_pfd.events = POLLOUT;
+	l_pfd.revents = 0;
+	poll ((UTIL$K_OUT_BLOCK == a_rc) ? &l_pfd : NULL, (UTIL$K_OUT_BLOCK == a_rc) ? 1 : 0, $MIN(a_ms, (UTIL$K_OUT_BLOCK == a_rc) ? UTIL$K_POLLMS : 2));
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Write out everything logged before the call (the sequence numbers below the one it sees at its start), the loss record
+**	and the write-failure summary included, waiting for the descriptor up to a time limit.  <olock> is taken for each
+**	write-out only, not across the wait.  While the crash handler runs: nothing, at once.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_ms	- the time limit, ms
+**
+**  COMPLETION STATUS:
+**	1 - done; 2 - done, but records were counted as not written meanwhile (ringfail); 0 - the time ran out.
+**--
+*/
+static	int	s_ring$wait (
+		unsigned	a_ms
+		)
+{
+int64_t		l_end = s_ring$deadline (a_ms);
+int		l_done = 0, l_rc, l_ms;
+uint64_t	l_target, l_fail0 = __atomic_load_n (&s_ring.o_fail, __ATOMIC_RELAXED);
+
+	s_ring$lock ();
+	l_target = s_ring.seq;
+	s_ring$unlock ();
+
+	for ( ;; )
+		{
+		if ( s_ring$closed () || s_ring$mine () )
+			return	0;				/* A dump, or our own output under us (a handler of the program)	*/
+
+		s_ring$olock ();
+
+		if ( !UTIL$ATOMIC_LOAD(&s_ring.active) )
+			{
+			/* Switched off meanwhile (the exit handler, __util$logring_end): done only if nothing was left over	*/
+			l_done = !s_ring.endleft;
+			s_ring$ounlock ();
+
+			return	(l_done && (__atomic_load_n (&s_ring.o_fail, __ATOMIC_RELAXED) != l_fail0)) ? 2 : l_done;
+			}
+
+		l_rc = s_ring$out (0);
+		l_done = (s_ring.donesq >= l_target) && !s_ring.sumpend && !(s_ring.wrok && UTIL$ATOMIC_LOAD(&s_wfpend));
+
+		s_ring$lock ();
+		if ( s_ring.loss.count && (s_ring.loss.seq1 < l_target) )
+			l_done = 0;				/* Lost before the call: its record is not out yet	*/
+		if ( !s_ring.nrec && !s_ring.loss.count && (s_ring.stgoff >= s_ring.stglen) && !s_ring.sumpend )
+			l_done = l_done || !(s_ring.wrok && UTIL$ATOMIC_LOAD(&s_wfpend));	/* All out (also lost ones ...)	*/
+		s_ring$unlock ();
+
+		s_ring$ounlock ();
+
+		if ( l_done )
+			break;
+
+		if ( !(l_ms = s_ring$msleft (l_end)) )
+			break;
+
+		s_ring$pause (l_rc, l_ms);
+		}
+
+	/* Done, but some of it was counted as not written (a failed write, left over): not a clean success	*/
+	if ( l_done && (__atomic_load_n (&s_ring.o_fail, __ATOMIC_RELAXED) != l_fail0) )
+		l_done = 2;
+
+	return	l_done;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	An ERROR or FATAL record, synchronous (the owner's decision of 07-DEC-2026): the record goes into the ring as any
+**	other, then everything up to it is written out, in the order of the sequence numbers, before the call returns - when
+**	the error line is in the log, everything before it is too.  Each write-out is bounded by the end of the ring seen at
+**	its start, so writers which keep logging do not hold it.  When the ring is full, the record waits for room; the wait
+**	is limited by <a_ms> (measured by the clock).  A wait which ran out leaves the reader "stuck": the next ERROR/FATAL
+**	records do not wait until the reader takes something.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_ev	- the event of the record
+**	a_body	- the text after the prefix
+**	a_blen	- its length, octets
+**	a_ms	- the time limit, ms (waitms; exitms for FATAL)
+**
+**  COMPLETION STATUS:
+**	1 - done (out, or accepted and waiting in the ring when the time ran out, or counted as lost); 0 - the ring is off
+**	(the caller writes the record synchronously).
+**--
+*/
+static	int	s_ring$syncerr (
+	const UTIL$LOGEV	*a_ev,
+	const char		*a_body,
+		unsigned	a_blen,
+		unsigned	a_ms
+		)
+{
+int64_t		l_end = s_ring$deadline (a_ms), l_ns = (int64_t) a_ev->ts.tv_sec * 1000000000LL + a_ev->ts.tv_nsec;
+uint64_t	l_foot = UTIL$K_LR_RFOOT(a_blen), l_seq;
+int		l_rc = UTIL$K_OUT_EMPTY, l_ms, l_waited = 0, l_done;
+
+	/* Into the ring, after a pending loss record; a full ring is written out until there is room	*/
+	for ( ;; )
+		{
+		if ( s_ring$closed () )
+			return	0;				/* A crash dump closed the ring: the caller writes it synchronously	*/
+
+		s_ring$lock ();
+
+		if ( !UTIL$ATOMIC_LOAD(&s_ring.active) )
+			{
+			s_ring$unlock ();
+			return	0;
+			}
+
+		if ( s_ring$lossput (l_foot) && s_ring$fits (l_foot) )
+			{
+			l_seq = s_ring$store (UTIL$K_LR_REC, a_ev->tid, a_ev->cond, l_ns, a_body, a_blen);
+			s_ring$unlock ();
+			break;
+			}
+
+		if ( !(l_ms = s_ring$msleft (l_end)) )
+			{
+			s_ring$lossadd (a_ev, a_blen, l_ns);
+			s_ring.st.waits++;
+			s_ring.st.waitfails++;
+			s_ring$unlock ();
+			UTIL$ATOMIC_STORE(&s_ring.stuck, 1);
+
+			return	1;
+			}
+
+		s_ring$unlock ();
+
+		if ( l_waited )
+			s_ring$pause (l_rc, l_ms);
+
+		l_waited = 1;
+		s_ring$olock ();
+		l_rc = s_ring$out (0);
+		s_ring$ounlock ();
+		}
+
+	/* Out up to it	*/
+	for ( ;; )
+		{
+		if ( s_ring$closed () )
+			return	1;				/* In the ring: the dump wrote it, or counted it	*/
+
+		s_ring$olock ();
+
+		if ( !UTIL$ATOMIC_LOAD(&s_ring.active) )
+			{
+			s_ring$ounlock ();
+			return	1;				/* Switched off: s_ring$leftovers() counted it as not written	*/
+			}
+
+		l_rc = s_ring$out (0);
+		l_done = s_ring.donesq > l_seq;
+		s_ring$ounlock ();
+
+		if ( l_done )
+			break;
+
+		if ( !(l_ms = s_ring$msleft (l_end)) )
+			{
+			UTIL$ATOMIC_STORE(&s_ring.stuck, 1);	/* The record stays in the ring, accepted	*/
+
+			s_ring$lock ();
+			s_ring.st.waits++;
+			s_ring.st.waitfails++;
+			s_ring$unlock ();
+
+			return	1;
+			}
+
+		l_waited = 1;
+		s_ring$pause (l_rc, l_ms);
+		}
+
+	if ( l_waited )
+		{
+		s_ring$lock ();
+		s_ring.st.waits++;
+		s_ring$unlock ();
+		}
+
+	return	1;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Put a record into the ring by the policy of TheWorks 50-3: an ERROR/FATAL record is synchronous (s_ring$syncerr);
+**	after a wait which ran out of time the next ERROR/FATAL records do not wait until the reader takes something, and go
+**	into the ring as the others.  Any other record goes into the ring; a pending loss record goes in first; a record which
+**	does not fit is not accepted and is counted for the loss record.  A FATAL record is followed by a synchronous flush of
+**	all.  When the ring is off (ended meanwhile), or while the crash handler runs (a handler of the program which logs),
+**	the record is written synchronously, with no lock and no wait.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_ev	- the event of the record (s_util$logbegin(), or the raw one)
+**	a_kind	- UTIL$K_LR_REC or UTIL$K_LR_RAW
+**	a_out	- the record buffer: <a_ev->pfxlen> octets of room for the prefix, then the body
+**	a_blen	- octets of the body
+**--
+*/
+static	void	s_ring$put (
+		UTIL$LOGEV	*a_ev,
+		unsigned	a_kind,
+		char		*a_out,
+		unsigned	a_blen
+		)
+{
+uint64_t	l_foot = UTIL$K_LR_RFOOT(a_blen);
+int64_t		l_ns = (int64_t) a_ev->ts.tv_sec * 1000000000LL + a_ev->ts.tv_nsec, l_w0;
+int		l_iserr = (STS$K_ERROR == a_ev->sev) || (STS$K_FATAL == a_ev->sev), l_ok, l_ms;
+int64_t		l_fend = 0;
+
+	/* During or after a crash dump the ring is closed; our own output under us (a handler of the program called inside it):
+	** synchronously, with no lock and no wait
+	*/
+	if ( s_ring$closed () || s_ring$mine () )
+		goto	l_sync;
+
+	if ( STS$K_FATAL == a_ev->sev )
+		l_fend = s_ring$deadline (s_ring.exitms);		/* One limit for the record and the flush after it	*/
+
+	if ( l_iserr && (UTIL$K_LR_REC == a_kind) && !UTIL$ATOMIC_LOAD(&s_ring.stuck) )
+		{
+		l_w0 = s_ring$deadline (0);			/* CLOCK_MONOTONIC: a step of the wall clock is not a wait	*/
+		l_ok = s_ring$syncerr (a_ev, a_out + a_ev->pfxlen, a_blen, (STS$K_FATAL == a_ev->sev) ? s_ring.exitms : s_ring.waitms);
+		l_w0 = s_ring$deadline (0) - l_w0;
+
+		if ( !l_ok )
+			goto	l_sync;
+
+		s_ring$lock ();
+		if ( (uint64_t) l_w0 > s_ring.st.waitmaxns )
+			s_ring.st.waitmaxns = (uint64_t) l_w0;
+		s_ring$unlock ();
+
+		if ( (STS$K_FATAL == a_ev->sev) && !UTIL$ATOMIC_LOAD(&s_ring.stuck) && (l_ms = s_ring$msleft (l_fend)) )
+			s_ring$wait ((unsigned) l_ms);
+		return;
+		}
+
+	s_ring$lock ();
+
+	if ( !UTIL$ATOMIC_LOAD(&s_ring.active) )
+		{
+		s_ring$unlock ();
+		goto	l_sync;
+		}
+
+	/* A pending loss record goes first; an ordinary record lets the ring drain a bit more before it ends the gap	*/
+	if ( s_ring$lossput (l_foot + UTIL$K_RESERVE + (l_iserr ? 0 : s_ring.hyst)) && s_ring$fits (l_foot + (l_iserr ? 0 : UTIL$K_RESERVE)) )
+		s_ring$store (a_kind, a_ev->tid, a_ev->cond, l_ns, a_out + a_ev->pfxlen, a_blen);
+	else	s_ring$lossadd (a_ev, a_blen, l_ns);
+
+	s_ring$unlock ();
+
+	if ( (STS$K_FATAL == a_ev->sev) && !UTIL$ATOMIC_LOAD(&s_ring.stuck) && (l_ms = s_ring$msleft (l_fend)) )
+		s_ring$wait ((unsigned) l_ms);
+
+	return;
+
+l_sync:
+	if ( UTIL$K_LR_REC == a_kind )
+		s_util$pfxrender (a_out, &a_ev->ts, a_ev->tid, &s_util$pfxc, 0, 0);
+	s_util$logwrite (g_logoutput, a_out, (size_t) (a_ev->pfxlen + (int) a_blen));
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	The ring is taken down (__util$logring_end) or switched off (the exit handler): what was not written is counted, never
+**	dropped silently - the records left in the output buffer and in the ring as not written (errno ETIMEDOUT: UTIL$LOGSTAT
+**	ringfail, and the LOGWRERR summary of the next record written synchronously), a staged summary given back, a pending
+**	loss record tried once without waiting and else counted.  Then the ring is empty.  (Under both locks.)
+**
+**  COMPLETION STATUS:
+**	The number of records counted as not written (0 - all was out).
+**--
+*/
+static	int	s_ring$tryline (char *a_buf, size_t a_len, size_t *a_sent);
+
+static	uint64_t	s_ring$leftovers (void)
+{
+int		l_torn, l_n;
+uint64_t	l_left = 0, l_oct = 0, l_seq1 = 0, l_seq2 = 0, l_tail;
+UTIL$LOGREC	*l_rec;
+char		l_line [1 + UTIL$K_PFXMAX + UTIL$K_LOSSBODY];	/* [0]: the room for the "\n" of a torn line	*/
+size_t		l_sent;
+struct timespec	l_ts;
+
+	/* A summary not out: its counts go back; the summary record itself is one of the records left below	*/
+	s_ring$sumback ();
+
+	if ( s_ring.stgw < s_ring.stgn )
+		{
+		l_left = s_ring.stgn - s_ring.stgw;
+		l_oct = s_ring.stglen - s_ring.stgoff;
+		l_seq1 = s_ring.stgseq[s_ring.stgw];
+		l_seq2 = s_ring.stgseq[s_ring.stgn - 1];
+		}
+
+	l_torn = s_ring.stgoff > (s_ring.stgw ? s_ring.stgend[s_ring.stgw - 1] : (uint32_t) s_ring.stgnl);
+
+	for ( l_tail = s_ring.tail; l_tail != s_ring.head; l_tail += l_rec->len )
+		{
+		l_rec = (UTIL$LOGREC *) (s_ring.buf + (l_tail % s_ring.size));
+
+		if ( UTIL$K_LR_PAD == l_rec->kind )
+			continue;
+
+		if ( !l_left++ )
+			l_seq1 = l_rec->seq;
+		l_seq2 = l_rec->seq;
+		l_oct += l_rec->bodylen;
+		}
+
+	if ( l_left )
+		{
+		s_util$wfadd (l_left, l_oct, ETIMEDOUT, l_torn, l_seq1, l_seq2, 1);
+		__atomic_add_fetch (&s_ring.o_fail, l_left, __ATOMIC_RELAXED);
+		__atomic_add_fetch (&s_ring.o_failoct, l_oct, __ATOMIC_RELAXED);
+		}
+
+	/* A loss record which did not find its room: once more, straight to the descriptor; else it is a record not written	*/
+	if ( s_ring.loss.count )
+		{
+		uint64_t	l_lseq = __atomic_fetch_add (&s_ring.seq, 1, __ATOMIC_RELAXED);
+
+		s_util$nowns (&l_ts);
+		l_n = s_util$pfxrender (l_line + 1, &l_ts, s_util$gettid (), &s_ring.pfxc, s_ring.flags, l_lseq);
+		l_n += s_ring$lossbody (l_line + 1 + l_n);
+		s_ring.st.accepted++;
+		s_ring.st.lossrecs++;
+
+		if ( s_ring$tryline (l_line, (size_t) l_n, &l_sent) )
+			__atomic_add_fetch (&s_ring.o_written, 1, __ATOMIC_RELAXED);
+		else	{
+			s_util$wfadd (1, (uint64_t) l_n - l_sent, ETIMEDOUT, 0, l_lseq, l_lseq, 1);
+			__atomic_add_fetch (&s_ring.o_fail, 1, __ATOMIC_RELAXED);
+			__atomic_add_fetch (&s_ring.o_failoct, (uint64_t) l_n - l_sent, __ATOMIC_RELAXED);
+			l_left++;
+			}
+
+		memset (&s_ring.loss, 0, sizeof(s_ring.loss));
+		}
+
+	/* Empty: counted, nothing pending any more	*/
+	s_ring.tail = s_ring.head;
+	s_ring.nrec = 0;
+	s_ring.stgoff = s_ring.stglen;
+	s_ring.stgw = s_ring.stgn;
+	__atomic_store_n (&s_ring.stgpend, 0, __ATOMIC_RELAXED);
+	s_ring.endleft += l_left;
+
+	return	l_left;
+}
+
+/* The write-failure summary straight to the log, once, without waiting (the exit handler: maybe nothing is written after it) */
+static	void	s_ring$sumtry (void)
+{
+UTIL$WFAIL	l_snap;
+char		l_line [1 + UTIL$K_PFXMAX + UTIL$K_WFBODY];
+struct timespec	l_ts;
+size_t		l_sent;
+int		l_n;
+
+	if ( !UTIL$ATOMIC_LOAD(&s_wfpend) || !UTIL$ATOMIC_CAS(&s_wfbusy, 0, 1) )
+		return;
+
+	s_util$wftake (&l_snap);
+
+	if ( l_snap.recs )
+		{
+		s_util$nowns (&l_ts);
+		l_n = s_util$pfxrender (l_line + 1, &l_ts, s_util$gettid (), &s_ring.pfxc, s_ring.flags,
+			__atomic_fetch_add (&s_ring.seq, 1, __ATOMIC_RELAXED));
+		l_n += s_util$wfbody (l_line + 1 + l_n, &l_snap);
+
+		if ( s_ring$tryline (l_line, (size_t) l_n, &l_sent) )
+			s_util$wfdone ();
+		else	s_util$wfback (&l_snap);		/* The next synchronous record carries it	*/
+		}
+
+	UTIL$ATOMIC_STORE(&s_wfbusy, 0);
+}
+
+/*
+ * The exit handler: everything out, within the exit limit (not after a crash: the crash handler did it); what is left is
+ * counted (s_ring$leftovers) and its summary tried at once, then the ring is off - later records (exit handlers,
+ * destructors, other threads) are written synchronously.  Not for exit() from a signal handler which interrupted a log
+ * call (not supported: _exit() there).
+ */
+static	void	s_ring$atexit (void)
+{
+	if ( !UTIL$ATOMIC_LOAD(&s_ring.active) || UTIL$ATOMIC_LOAD(&s_crashing) )
+		return;
+
+	s_ring$wait (s_ring.exitms);
+
+	s_ring$olock ();
+	s_ring$lock ();
+
+	if ( UTIL$ATOMIC_LOAD(&s_ring.active) && s_ring$leftovers () )
+		s_ring$sumtry ();			/* Nothing may be written after this: the summary now, if the log takes it	*/
+
+	UTIL$ATOMIC_STORE(&s_ring.active, 0);
+
+	s_ring$unlock ();
+	s_ring$ounlock ();
+}
+
+/* fork(): the locks are taken around it, so the child gets them in a known state (<olock> is held for a write-out only) */
+static	UTIL$TLS int	s_ring$forklk;			/* The fork handlers took the locks (not after a crash dump: a crashed thread may hold them)	*/
+
+static	void	s_ring$prefork (void)
+{
+	if ( !(s_ring$forklk = !s_ring$closed ()) )
+		return;
+
+	s_ring$olock ();
+	s_ring$lock ();
+}
+
+static	void	s_ring$postfork (void)
+{
+	if ( !s_ring$forklk )
+		return;
+
+	s_ring$unlock ();
+	s_ring$ounlock ();
+}
+
+/* Back to the state of a ring which is off (under both locks) */
+static	void	s_ring$clear (void)
+{
+	UTIL$ATOMIC_STORE(&s_ring.active, 0);
+	free (s_ring.buf);
+	free (s_ring.stg);
+	s_ring.buf = NULL;
+	s_ring.stg = NULL;
+	s_ring$fdreset ();
+	__atomic_store_n (&s_ring.head, 0, __ATOMIC_RELAXED);
+	s_ring.tail = s_ring.nrec = 0;
+	s_ring.stglen = s_ring.stgoff = s_ring.stgn = s_ring.stgw = 0;
+	s_ring.stgnl = 0;
+	s_ring.stgsumi = -1;
+	s_ring.sumpend = 0;
+	__atomic_store_n (&s_ring.rtail, 0, __ATOMIC_RELAXED);
+	__atomic_store_n (&s_ring.instore, 0, __ATOMIC_RELAXED);
+	__atomic_store_n (&s_ring.stgpend, 0, __ATOMIC_RELAXED);
+	UTIL$ATOMIC_STORE(&s_ring.stuck, 0);
+	memset (&s_ring.loss, 0, sizeof(s_ring.loss));
+}
+
+/* The child drops the records of the parent and logs synchronously: the parent writes them, the child knows nothing of the parent's loop */
+static	void	s_ring$child (void)
+{
+	if ( UTIL$ATOMIC_LOAD(&s_ring.active) && s_ring$forklk )
+		{
+		s_ring$clear ();
+		memset (&s_ring.st, 0, sizeof(s_ring.st));
+		__atomic_store_n (&s_ring.o_written, 0, __ATOMIC_RELAXED);
+		__atomic_store_n (&s_ring.o_wroctets, 0, __ATOMIC_RELAXED);
+		__atomic_store_n (&s_ring.o_partial, 0, __ATOMIC_RELAXED);
+		__atomic_store_n (&s_ring.o_eagain, 0, __ATOMIC_RELAXED);
+		__atomic_store_n (&s_ring.o_fail, 0, __ATOMIC_RELAXED);
+		__atomic_store_n (&s_ring.o_failoct, 0, __ATOMIC_RELAXED);
+		}
+
+	s_ring$postfork ();
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	One line (the loss record at the end of the ring) written without blocking (under <olock>).  A torn line is ended
+**	by a "\n" in the same write; when the write does not take it, the line is wanted ended again.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_buf	- the line starts at a_buf + 1: a_buf[0] is the room for the "\n"
+**	a_len	- the length of the line, octets (at most PIPE_BUF - 1)
+**	a_sent	- receives the octets of the line which went out
+**
+**  COMPLETION STATUS:
+**	1 - the line went out in full, 0 - not.
+**--
+*/
+static	int	s_ring$tryline (
+		char		*a_buf,
+		size_t		a_len,
+		size_t		*a_sent
+		)
+{
+ssize_t		l_n;
+struct pollfd	l_pfd;
+int		l_kind = s_ring$fdkind (), l_nl;
+const char	*l_p;
+
+	*a_sent = 0;
+
+	if ( UTIL$K_FD_PIPE == l_kind )
+		{
+		l_pfd.fd = s_ring.fd;
+		l_pfd.events = POLLOUT;
+		l_pfd.revents = 0;
+
+		if ( s_ring.wpoll && ((0 >= poll (&l_pfd, 1, 0)) || !(l_pfd.revents & POLLOUT)) )
+			return	0;
+		}
+
+	l_nl = (UTIL$K_FD_DGRAM != l_kind) && UTIL$ATOMIC_LOAD(&s_wftorn) && UTIL$ATOMIC_CAS(&s_wftorn, 1, 0);
+	a_buf[0] = '\n';
+	l_p = a_buf + 1 - l_nl;
+
+	l_n = ((UTIL$K_FD_SOCK == l_kind) || (UTIL$K_FD_DGRAM == l_kind)) ? send (s_ring.wfd, l_p, a_len + l_nl, MSG_DONTWAIT)
+		: write (s_ring.wfd, l_p, a_len + l_nl);	/* A pipe: shorter than PIPE_BUF, all or nothing	*/
+
+	if ( l_n <= 0 )
+		{
+		if ( l_nl )
+			UTIL$ATOMIC_STORE(&s_wftorn, 1);
+		return	0;
+		}
+
+	*a_sent = ((size_t) l_n > (size_t) l_nl) ? (size_t) l_n - l_nl : 0;
+
+	if ( *a_sent < a_len )
+		UTIL$ATOMIC_STORE(&s_wftorn, 1);			/* Nothing of it, or a part: a torn line again	*/
+
+	return	*a_sent == a_len;
+}
+
+
+/*
+ * The crash dump (the owner's decisions of 07 and 08-DEC-2026).  Only on a truly fatal path: the action the program had for
+ * the signal is the default one (or SIG_IGN, for a real fault), or the signal is SIGABRT without a handler of the program.
+ * The records still in the ring are written to the log, then the line %UTILS-F-LOGCRASH, then the default action: the core
+ * dump and the exit status are those without the ring.  A signal with a handler of the program goes plainly to that
+ * handler, with no dump: a program with its own fatal-signal handler calls __util$logcrash() in it (before _exit() or
+ * abort()).  After a dump the ring is closed for good: the records are written synchronously from then on.
+ *
+ * Async-signal-safe: no lock, no malloc, no formatting library - write(2)/send(2) of the text the records already are
+ * (s_ring$store() renders it at the call), poll(2) and clock_gettime() for the time limit, hand-made digits for the line of
+ * its own.  The writes do not wait past the limit: a pipe or terminal through a non-blocking descriptor of its own (Linux;
+ * else the shared one is set non-blocking for the dump) in pieces of at most PIPE_BUF, a socket with MSG_DONTWAIT; SIGPIPE is
+ * ignored meanwhile.  The time: up to 200 ms for a thread which writes the ring out to stop, then exitms for the dump and
+ * the line.  (A write(2) to a regular file on a stuck network file system may still block: that is not polled.)  The handler
+ * runs on an alternate stack where the thread has one: the thread of __util$logring_init() and of __util$logring_thread()
+ * get one, unless they had one already.
+ */
+#define	UTIL$K_CRASHSTK		(64 * 1024)
+#define	UTIL$K_CRASHNSIG	5
+#define	UTIL$K_CRASHWAITMS	200
+
+#ifndef	MSG_NOSIGNAL
+#define	MSG_NOSIGNAL	0				/* Darwin: SIGPIPE is ignored during the dump anyway	*/
+#endif
+
+enum	{
+	UTIL$K_CR_NONE = 0,			/* s_crashing: the ring works					*/
+	UTIL$K_CR_DUMP,				/* A dump is under way						*/
+	UTIL$K_CR_CLOSED,			/* Dumped: the ring is closed for good				*/
+	UTIL$K_CR_ENDING			/* __util$logring_end() takes the ring down: no dump		*/
+};
+
+static const int	s_crash$sigs [UTIL$K_CRASHNSIG] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
+static struct sigaction	s_crash$old [UTIL$K_CRASHNSIG];		/* The actions the program had before (set by the install only)	*/
+static uintptr_t	s_crash$tkey;				/* Atomic: the thread which dumps		*/
+static uintptr_t	s_crash$inittkey;			/* The thread which installed the handlers	*/
+static int		s_crash$on;				/* The handlers are installed (<both locks>)	*/
+static pthread_key_t	s_crash$key;				/* The alternate stack of a thread (freed at its exit)	*/
+static pthread_once_t	s_crash$once = PTHREAD_ONCE_INIT;
+
+/* The thread id for the LOGCRASH line: the system call where there is one, the cached id elsewhere */
+static	unsigned	s_crash$gettid (void)
+{
+#if	defined(__linux__)
+	return	(unsigned) syscall (SYS_gettid);
+#else
+	return	s_util$tid;
+#endif
+}
+
+/* How the log descriptor is written in the handler: the kind (UTIL$K_FD_*), a descriptor which does not block */
+typedef struct util_crashfd_t {
+	int		fd;			/* Written to							*/
+	int		kind;
+	int		own;			/* <fd> was opened here (closed at the end)			*/
+	int		oldfl;			/* The flags of the shared descriptor set non-blocking here, -1 - not	*/
+} UTIL$CRASHFD;
+
+static	void	s_crash$fdopen (
+		UTIL$CRASHFD	*a_cf
+		)
+{
+struct stat	l_st;
+int		l_type = 0, l_fl;
+socklen_t	l_tl = sizeof(l_type);
+
+	a_cf->fd = g_logoutput;
+	a_cf->own = 0;
+	a_cf->oldfl = -1;
+	a_cf->kind = UTIL$K_FD_PIPE;
+
+	if ( fstat (a_cf->fd, &l_st) )
+		return;
+
+	if ( S_ISREG(l_st.st_mode) || S_ISBLK(l_st.st_mode) )
+		{
+		a_cf->kind = UTIL$K_FD_PLAIN;
+		return;
+		}
+
+	if ( S_ISSOCK(l_st.st_mode) )
+		{
+		a_cf->kind = (!getsockopt (a_cf->fd, SOL_SOCKET, SO_TYPE, &l_type, &l_tl) && ((SOCK_DGRAM == l_type) || (SOCK_SEQPACKET == l_type)))
+			? UTIL$K_FD_DGRAM : UTIL$K_FD_SOCK;
+		return;
+		}
+
+#ifdef	__linux__
+	/* A pipe, a terminal: "/proc/self/fd/<n>" by hand, opened non-blocking - a new open file description.  Not the
+	** master of a pseudo-terminal (/dev/ptmx, 5:2): opening that again makes a new pseudo-terminal
+	*/
+	if ( !(S_ISCHR(l_st.st_mode) && (5 == ((l_st.st_rdev >> 8) & 0xfff)) && (2 == (l_st.st_rdev & 0xff))) )
+		{
+		char	l_path [32] = "/proc/self/fd/";
+		int	l_n = 14, l_fd;
+
+		l_n += s_util$dec (l_path + l_n, (uint64_t) a_cf->fd);
+		l_path[l_n] = '\0';
+
+		if ( 0 <= (l_fd = open (l_path, O_WRONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC)) )
+			{
+			a_cf->fd = l_fd;
+			a_cf->own = 1;
+			return;
+			}
+		}
+#endif
+
+	/* No descriptor of its own: the shared one non-blocking for the dump, put back after	*/
+	if ( (0 <= (l_fl = fcntl (a_cf->fd, F_GETFL))) && !(l_fl & O_NONBLOCK) && !fcntl (a_cf->fd, F_SETFL, l_fl | O_NONBLOCK) )
+		a_cf->oldfl = l_fl;
+}
+
+static	void	s_crash$fdclose (
+	const UTIL$CRASHFD	*a_cf
+		)
+{
+	if ( a_cf->own )
+		close (a_cf->fd);
+	else if ( 0 <= a_cf->oldfl )
+		fcntl (a_cf->fd, F_SETFL, a_cf->oldfl);
+}
+
+/*
+ * Write one piece (a record, or a part of one): poll() for POLLOUT, then at most PIPE_BUF to a pipe or a terminal,
+ * MSG_DONTWAIT|MSG_NOSIGNAL to a socket, until <a_end> (CLOCK_MONOTONIC ns).  Returns the octets written.
+ */
+static	size_t	s_crash$write (
+	const UTIL$CRASHFD	*a_cf,
+	const char		*a_p,
+		size_t		a_len,
+		int64_t		a_end
+		)
+{
+size_t		l_done = 0, l_piece;
+ssize_t		l_n;
+struct pollfd	l_pfd;
+int		l_ms;
+
+	while ( l_done < a_len )
+		{
+		if ( !(l_ms = s_ring$msleft (a_end)) )
+			break;
+
+		l_pfd.fd = a_cf->fd;
+		l_pfd.events = POLLOUT;
+		l_pfd.revents = 0;
+		if ( 0 >= poll (&l_pfd, 1, l_ms) )
+			continue;
+
+		l_piece = a_len - l_done;
+
+		if ( (UTIL$K_FD_SOCK == a_cf->kind) || (UTIL$K_FD_DGRAM == a_cf->kind) )
+			l_n = send (a_cf->fd, a_p + l_done, l_piece, MSG_DONTWAIT | MSG_NOSIGNAL);
+		else	{
+			if ( UTIL$K_FD_PIPE == a_cf->kind )
+				l_piece = $MIN(l_piece, (size_t) PIPE_BUF);
+			l_n = write (a_cf->fd, a_p + l_done, l_piece);
+			}
+
+		if ( 0 > l_n )
+			{
+			if ( (EINTR == errno) || (EAGAIN == errno) || (EWOULDBLOCK == errno) )
+				continue;
+			break;
+			}
+
+		l_done += (size_t) l_n;
+		}
+
+	return	l_done;
+}
+
+/*
+ * "DD-MM-YYYY HH:MM:SS.mmm <tid> " (with the options of the ring) of now, in the local time by the offset the last prefix
+ * rendered left (s_util$tzoff: after a change of the daylight saving time it is right once a record was logged); no
+ * localtime_r() here.  Returns the length.
+ */
+static	int	s_crash$prefix (
+		char		*a_out,
+		unsigned	a_tid,
+		uint64_t	a_seq
+		)
+{
+struct timespec	l_ts;
+int64_t		l_t, l_z, l_era, l_doe, l_yoe, l_y, l_doy, l_mp, l_d, l_m, l_sod;
+unsigned	l_v [5], l_frac;
+int		l_n = 0, l_k, l_i, l_dig;
+char		l_tmp [24];
+
+	clock_gettime (CLOCK_REALTIME, &l_ts);
+	l_t = (int64_t) l_ts.tv_sec + __atomic_load_n (&s_util$tzoff, __ATOMIC_RELAXED);
+	l_z = (l_t >= 0) ? l_t / 86400 : (l_t - 86399) / 86400;
+	l_sod = l_t - l_z * 86400;
+
+	/* The civil date of a day count (H. Hinnant's days -> civil) */
+	l_z += 719468;
+	l_era = ((l_z >= 0) ? l_z : l_z - 146096) / 146097;
+	l_doe = l_z - l_era * 146097;
+	l_yoe = (l_doe - l_doe / 1460 + l_doe / 36524 - l_doe / 146096) / 365;
+	l_y = l_yoe + l_era * 400;
+	l_doy = l_doe - (365 * l_yoe + l_yoe / 4 - l_yoe / 100);
+	l_mp = (5 * l_doy + 2) / 153;
+	l_d = l_doy - (153 * l_mp + 2) / 5 + 1;
+	l_m = (l_mp < 10) ? l_mp + 3 : l_mp - 9;
+	l_y += (l_m <= 2);
+
+	l_v[0] = (unsigned) l_d;
+	l_v[1] = (unsigned) l_m;
+	l_v[2] = (unsigned) (l_sod / 3600);
+	l_v[3] = (unsigned) (l_sod / 60 % 60);
+	l_v[4] = (unsigned) (l_sod % 60);
+
+	a_out[l_n++] = (char) ('0' + l_v[0] / 10);
+	a_out[l_n++] = (char) ('0' + l_v[0] % 10);
+	a_out[l_n++] = '-';
+	a_out[l_n++] = (char) ('0' + l_v[1] / 10);
+	a_out[l_n++] = (char) ('0' + l_v[1] % 10);
+	a_out[l_n++] = '-';
+	l_n += s_util$dec (a_out + l_n, (uint64_t) l_y);
+	a_out[l_n++] = ' ';
+
+	for ( l_i = 2; l_i < 5; l_i++ )
+		{
+		a_out[l_n++] = (char) ('0' + l_v[l_i] / 10);
+		a_out[l_n++] = (char) ('0' + l_v[l_i] % 10);
+		a_out[l_n++] = (l_i < 4) ? ':' : '.';
+		}
+
+	l_dig = (s_ring.flags & UTIL$M_LOGRING_USEC) ? 6 : 3;
+	l_frac = (unsigned) ((6 == l_dig) ? l_ts.tv_nsec / 1000 : l_ts.tv_nsec / 1000000);
+	l_k = s_util$dec (l_tmp, l_frac);
+	for ( l_i = l_k; l_i < l_dig; l_i++ )
+		a_out[l_n++] = '0';
+	memcpy (a_out + l_n, l_tmp, (size_t) l_k);
+	l_n += l_k;
+	a_out[l_n++] = ' ';
+
+	l_k = s_util$dec (l_tmp, a_tid);
+	for ( l_i = l_k; l_i < 6; l_i++ )
+		a_out[l_n++] = ' ';
+	memcpy (a_out + l_n, l_tmp, (size_t) l_k);
+	l_n += l_k;
+	a_out[l_n++] = ' ';
+
+	if ( s_ring.flags & UTIL$M_LOGRING_SEQ )
+		{
+		a_out[l_n++] = '#';
+		l_n += s_util$dec (a_out + l_n, a_seq);
+		a_out[l_n++] = ' ';
+		}
+
+	return	l_n;
+}
+
+/* Append a literal, and a number when <a_withval> - the line of LOGCRASH, by hand */
+static	int	s_crash$cat (
+		char		*a_out,
+		int		a_n,
+	const char		*a_lit,
+		uint64_t	a_val,
+		int		a_withval
+		)
+{
+	while ( *a_lit )
+		a_out[a_n++] = *a_lit++;
+
+	if ( a_withval )
+		a_n += s_util$dec (a_out + a_n, a_val);
+
+	return	a_n;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Write out the ring in a crash (s_crashing is UTIL$K_CR_DUMP, ours): the rest of the output buffer and the committed
+**	records of the ring, in order, each whole or the dump stops there; one record per send() to a datagram socket.  Each ring
+**	record is checked first (its length, its place, its body); at the first which is not sound the dump stops.  A record a
+**	thread was storing at the moment is not written, only counted.  Then the line "%UTILS-F-LOGCRASH, signal N: M record(s)
+**	(O octets) written from the log ring, K not complete" (", L not written in time" when the limit cut the dump).
+**
+**  FORMAL PARAMETERS:
+**
+**	a_sig	- the signal (0 - __util$logcrash() with no signal)
+**	a_self	- the key of the calling thread
+**--
+*/
+static	void	s_crash$dump (
+		int		a_sig,
+		uintptr_t	a_self
+		)
+{
+UTIL$CRASHFD	l_cf;
+int64_t		l_end, l_wend;
+uint64_t	l_pos, l_head, l_m = 0, l_o = 0, l_l = 0, l_k = 0, l_off;
+uint32_t	l_i, l_start, l_stop = 0;
+size_t		l_w;
+UTIL$LOGREC	*l_rec;
+char		l_line [256];
+uintptr_t	l_own;
+int		l_n, l_dg;
+
+	/* A thread writing the ring out stops at its next step (s_ring$out() sees s_crashing)	*/
+	l_wend = s_ring$deadline (UTIL$K_CRASHWAITMS);
+	while ( (l_own = __atomic_load_n (&s_ring.owner, __ATOMIC_SEQ_CST)) && (l_own != a_self) && s_ring$msleft (l_wend) )
+		poll (NULL, 0, 1);
+
+	l_end = s_ring$deadline (s_ring.exitms);
+	s_crash$fdopen (&l_cf);
+	l_dg = (UTIL$K_FD_DGRAM == l_cf.kind);
+
+	if ( !l_dg && UTIL$ATOMIC_LOAD(&s_wftorn) && (1 == s_crash$write (&l_cf, "\n", 1, l_end)) )
+		UTIL$ATOMIC_STORE(&s_wftorn, 0);
+
+	/* The output buffer: the records not written yet, each from where it is, whole	*/
+	for ( l_i = s_ring.stgw; (l_i < s_ring.stgn) && (l_i < UTIL$K_STGREC) && !l_stop; l_i++ )
+		{
+		l_start = $MAX(s_ring.stgoff, l_i ? s_ring.stgend[l_i - 1] : 0);
+
+		if ( (s_ring.stgend[l_i] < l_start) || (s_ring.stgend[l_i] > UTIL$K_STGSZ) )
+			{
+			l_stop = 1;				/* Not sound: the rest is counted, nothing written past the gap	*/
+			l_l += s_ring.stgn - l_i;
+			break;
+			}
+
+		if ( l_dg && !l_i && s_ring.stgnl && (l_start < 1) )
+			l_start = 1;				/* No "\n" in a datagram	*/
+
+		l_w = s_crash$write (&l_cf, s_ring.stg + l_start, s_ring.stgend[l_i] - l_start, l_end);
+		l_o += l_w;
+
+		if ( l_start + l_w == s_ring.stgend[l_i] )
+			l_m++;
+		else	{
+			l_stop = 1;
+			l_l += s_ring.stgn - l_i;
+			if ( l_w )
+				UTIL$ATOMIC_STORE(&s_wftorn, 1);
+			}
+		}
+
+	if ( !l_stop && (s_ring.stgn > $MAX(s_ring.stgw, (uint32_t) UTIL$K_STGREC)) )	/* Not sound: past the table, counted (once)	*/
+		l_l += s_ring.stgn - $MAX(s_ring.stgw, (uint32_t) UTIL$K_STGREC);
+
+	/* The committed records of the ring, from where the output buffer was filled up to; each checked	*/
+	l_head = __atomic_load_n (&s_ring.head, __ATOMIC_ACQUIRE);
+
+	for ( l_pos = __atomic_load_n (&s_ring.rtail, __ATOMIC_ACQUIRE); l_pos < l_head; l_pos += l_rec->len )
+		{
+		l_off = l_pos % s_ring.size;
+		l_rec = (UTIL$LOGREC *) (s_ring.buf + l_off);
+
+		/* A PAD at the end of the ring may be shorter than a header: only its <len> and <kind> (8 octets) are there	*/
+		if ( (l_off + 8 > s_ring.size) || !l_rec->len || (l_rec->len & 7) || (l_off + l_rec->len > s_ring.size)
+			|| (l_pos + l_rec->len > l_head)
+			|| ((UTIL$K_LR_PAD != l_rec->kind) && ((l_off + UTIL$K_LR_HDR > s_ring.size) || (UTIL$K_LR_HDR + l_rec->bodylen > l_rec->len))) )
+			{
+			l_k++;					/* Not sound: no walk past it	*/
+			break;
+			}
+
+		if ( UTIL$K_LR_PAD == l_rec->kind )
+			continue;
+
+		if ( l_stop )
+			{
+			l_l++;
+			continue;
+			}
+
+		l_w = s_crash$write (&l_cf, (const char *) (l_rec + 1), l_rec->bodylen, l_end);
+		l_o += l_w;
+
+		if ( l_w == l_rec->bodylen )
+			l_m++;
+		else	{
+			l_stop = 1;
+			l_l++;
+			if ( l_w )
+				UTIL$ATOMIC_STORE(&s_wftorn, 1);
+			}
+		}
+
+	__atomic_store_n (&s_ring.dumped, l_m, __ATOMIC_RELAXED);
+	__atomic_store_n (&s_ring.dumpoctets, l_o, __ATOMIC_RELAXED);
+
+	/* The line of its own; a torn line is ended first	*/
+	l_n = 0;
+	if ( !l_dg && UTIL$ATOMIC_LOAD(&s_wftorn) )
+		l_line[l_n++] = '\n';
+	l_n += s_crash$prefix (l_line + l_n, s_crash$gettid (), __atomic_fetch_add (&s_ring.seq, 1, __ATOMIC_RELAXED));
+	l_n = s_crash$cat (l_line, l_n, "%UTILS-F-LOGCRASH, signal ", (uint64_t) a_sig, 1);
+	l_n = s_crash$cat (l_line, l_n, ": ", l_m, 1);
+	l_n = s_crash$cat (l_line, l_n, " record(s) (", l_o, 1);
+	l_n = s_crash$cat (l_line, l_n, " octets) written from the log ring, ", l_k + (uint64_t) __atomic_load_n (&s_ring.instore, __ATOMIC_ACQUIRE), 1);
+	l_n = s_crash$cat (l_line, l_n, " not complete", 0, 0);
+
+	if ( l_l )
+		{
+		l_n = s_crash$cat (l_line, l_n, ", ", l_l, 1);
+		l_n = s_crash$cat (l_line, l_n, " not written in time", 0, 0);
+		}
+
+	l_line[l_n++] = '\n';
+
+	if ( (size_t) l_n == s_crash$write (&l_cf, l_line, (size_t) l_n, l_end) )
+		UTIL$ATOMIC_STORE(&s_wftorn, 0);
+
+	s_crash$fdclose (&l_cf);
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	The crash dump of the log ring, for a fatal-signal handler of the program (before its _exit() or abort()) - the same
+**	the library's own handler makes on a fatal path.  Async-signal-safe.  Once per process: the first caller dumps, with
+**	SIGPIPE ignored meanwhile (a pending SIGPIPE of the dump is dropped); a caller in another thread meanwhile waits for it,
+**	at most exitms + 200 ms.  After it the ring is closed for good: the records are written synchronously.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_sig	- the signal, for the LOGCRASH line (0 - none)
+**
+**  RETURN VALUE:
+**	STS$K_SUCCESS	- the dump is written (by this call or another), or the ring is off (nothing to write);
+**	UTIL$_LOGCLOSED	- the ring was closed before by a dump;
+**	UTIL$_LOGNOTSUP	- Windows.
+**--
+*/
+unsigned	__util$logcrash (
+		int		a_sig
+		)
+{
+long		l_st = UTIL$K_CR_NONE;
+uintptr_t	l_self = s_util$tkey ();
+struct sigaction l_ign, l_oldpipe;
+int64_t		l_wend;
+
+	if ( !__atomic_compare_exchange_n (&s_crashing, &l_st, UTIL$K_CR_DUMP, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) )
+		{
+		if ( UTIL$K_CR_CLOSED == l_st )
+			return	UTIL$_LOGCLOSED;
+
+		if ( (UTIL$K_CR_DUMP == l_st) && (__atomic_load_n (&s_crash$tkey, __ATOMIC_SEQ_CST) != l_self) )
+			{
+			l_wend = s_ring$deadline (s_ring.exitms + UTIL$K_CRASHWAITMS);
+			while ( (UTIL$K_CR_DUMP == __atomic_load_n (&s_crashing, __ATOMIC_SEQ_CST)) && s_ring$msleft (l_wend) )
+				poll (NULL, 0, 1);
+			}
+
+		return	STS$K_SUCCESS;				/* Being taken down by __util$logring_end(), or ours under way	*/
+		}
+
+	/* The CAS above and the owner word are sequentially consistent: of "a drainer takes <olock>, then looks at s_crashing"
+	** and "the dump sets s_crashing, then looks at the owner" at least one sees the other
+	*/
+	__atomic_store_n (&s_crash$tkey, l_self, __ATOMIC_SEQ_CST);
+
+	if ( !UTIL$ATOMIC_LOAD(&s_ring.active) || !s_ring.buf || !s_ring.stg )
+		{
+		__atomic_store_n (&s_crashing, UTIL$K_CR_CLOSED, __ATOMIC_SEQ_CST);
+		return	STS$K_SUCCESS;
+		}
+
+	memset (&l_ign, 0, sizeof(l_ign));
+	l_ign.sa_handler = SIG_IGN;
+	sigaction (SIGPIPE, &l_ign, &l_oldpipe);		/* Also drops a pending SIGPIPE	*/
+
+	s_crash$dump (a_sig, l_self);
+
+	/* A SIGPIPE of the dump stays pending while a handler blocks the signals (Linux keeps a blocked ignored signal):
+	** setting SIG_IGN once more drops it, then the program's action comes back
+	*/
+	sigaction (SIGPIPE, &l_ign, NULL);
+	sigaction (SIGPIPE, &l_oldpipe, NULL);
+
+	__atomic_store_n (&s_crashing, UTIL$K_CR_CLOSED, __ATOMIC_SEQ_CST);
+
+	return	STS$K_SUCCESS;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	The fatal-signal handler of the log ring (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT):
+**	- a handler of the program for the signal: called plainly, with the original siginfo and context (SA_RESETHAND honoured),
+**	  no dump - the program decides; it may call __util$logcrash();
+**	- SIG_IGN and not a real fault (kill(), raise()): nothing, as before;
+**	- the default action, a really faulting SIG_IGN, SIGABRT without a handler: the dump (__util$logcrash), then the
+**	  default action - a fault comes again at the return, anything else is raised again.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_sig	- the signal
+**	a_si	- its information
+**	a_uc	- the context
+**--
+*/
+static	void	s_crash$handler (
+		int		a_sig,
+		siginfo_t	*a_si,
+		void		*a_uc
+		)
+{
+int		l_idx, l_errno = errno, l_fault = (SIGABRT != a_sig) && a_si && (a_si->si_code > 0);
+struct sigaction l_act;
+
+	for ( l_idx = 0; (l_idx < UTIL$K_CRASHNSIG) && (s_crash$sigs[l_idx] != a_sig); l_idx++ )
+		;
+
+	l_act = s_crash$old[$MIN(l_idx, UTIL$K_CRASHNSIG - 1)];
+
+	if ( (l_idx < UTIL$K_CRASHNSIG) && ((l_act.sa_flags & SA_SIGINFO) ? (NULL != l_act.sa_sigaction)
+		: ((SIG_DFL != l_act.sa_handler) && (SIG_IGN != l_act.sa_handler))) )
+		{
+		if ( l_act.sa_flags & SA_RESETHAND )
+			signal (a_sig, SIG_DFL);
+
+		errno = l_errno;
+
+		if ( l_act.sa_flags & SA_SIGINFO )
+			l_act.sa_sigaction (a_sig, a_si, a_uc);
+		else	l_act.sa_handler (a_sig);
+
+		return;
+		}
+
+	if ( (l_idx < UTIL$K_CRASHNSIG) && !(l_act.sa_flags & SA_SIGINFO) && (SIG_IGN == l_act.sa_handler) && !l_fault )
+		return;
+
+	__util$logcrash (a_sig);
+
+	signal (a_sig, SIG_DFL);
+	errno = l_errno;
+
+	if ( !l_fault )
+		raise (a_sig);
+}
+
+/* The alternate stack of a thread is let go at its exit - only if it is still the one in use */
+static	void	s_crash$altfree (
+		void		*a_stack
+		)
+{
+stack_t	l_cur, l_off;
+
+	if ( !a_stack )
+		return;
+
+	if ( !sigaltstack (NULL, &l_cur) && (l_cur.ss_sp == a_stack) && !(l_cur.ss_flags & SS_ONSTACK) )
+		{
+		memset (&l_off, 0, sizeof(l_off));
+		l_off.ss_flags = SS_DISABLE;
+		sigaltstack (&l_off, NULL);
+		}
+
+	free (a_stack);
+}
+
+static	void	s_crash$keyinit (void)
+{
+	pthread_key_create (&s_crash$key, s_crash$altfree);
+}
+
+/* An alternate stack for the calling thread, unless it has one (of the program, of a sanitizer); 0 - done */
+static	int	s_crash$altstack (void)
+{
+stack_t	l_cur, l_ss;
+void	*l_stack;
+
+	pthread_once (&s_crash$once, s_crash$keyinit);
+
+	if ( pthread_getspecific (s_crash$key) )
+		return	0;
+
+	if ( sigaltstack (NULL, &l_cur) )
+		return	-1;
+
+	if ( !(l_cur.ss_flags & SS_DISABLE) )
+		return	0;				/* The thread has one: the handler runs on it	*/
+
+	if ( !(l_stack = malloc (UTIL$K_CRASHSTK)) )
+		return	-1;
+
+	l_ss.ss_sp = l_stack;
+	l_ss.ss_size = UTIL$K_CRASHSTK;
+	l_ss.ss_flags = 0;
+
+	if ( sigaltstack (&l_ss, NULL) || pthread_setspecific (s_crash$key, l_stack) )
+		{
+		free (l_stack);
+		return	-1;
+		}
+
+	return	0;
+}
+
+/* Is the action of <a_sig> the crash handler? */
+static	int	s_crash$ours (
+		int		a_sig
+		)
+{
+struct sigaction l_cur;
+
+	return	!sigaction (a_sig, NULL, &l_cur) && (l_cur.sa_flags & SA_SIGINFO) && (l_cur.sa_sigaction == s_crash$handler);
+}
+
+/* Install the handlers and the alternate stack of the caller (by __util$logring_init(), under both locks); 0 - done */
+static	int	s_crash$install (void)
+{
+struct sigaction l_sa;
+int		l_i;
+
+	if ( s_crash$on )
+		return	0;
+
+	if ( s_crash$altstack () )
+		return	-1;
+
+	memset (&l_sa, 0, sizeof(l_sa));
+	l_sa.sa_sigaction = s_crash$handler;
+	l_sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+	sigfillset (&l_sa.sa_mask);
+
+	for ( l_i = 0; l_i < UTIL$K_CRASHNSIG; l_i++ )
+		if ( !s_crash$ours (s_crash$sigs[l_i]) )
+			sigaction (s_crash$sigs[l_i], &l_sa, &s_crash$old[l_i]);
+
+	s_crash$inittkey = s_util$tkey ();
+	s_crash$on = 1;
+
+	return	0;
+}
+
+/* Put back what the program had (__util$logring_end()): only where the action is still ours; the alternate stack only in its thread */
+static	void	s_crash$remove (void)
+{
+int	l_i;
+void	*l_stack;
+
+	if ( !s_crash$on )
+		return;
+
+	for ( l_i = 0; l_i < UTIL$K_CRASHNSIG; l_i++ )
+		if ( s_crash$ours (s_crash$sigs[l_i]) )
+			sigaction (s_crash$sigs[l_i], &s_crash$old[l_i], NULL);
+
+	if ( (s_util$tkey () == s_crash$inittkey) && (l_stack = pthread_getspecific (s_crash$key)) )
+		{
+		pthread_setspecific (s_crash$key, NULL);
+		s_crash$altfree (l_stack);
+		}
+
+	s_crash$on = 0;
+}
+
+#endif	/* !_WIN32 */
+
+/*
+ * A new log descriptor: with the ring on, what waits goes out to the old one first (within the exit limit; what is left goes
+ * to the new one), and the output takes the new one under its lock.  With the ring off - just the assignment, as before.
+ */
+static	void	s_util$setfd (
+		int		a_fd
+		)
+{
+#ifndef	_WIN32
+	if ( UTIL$ATOMIC_LOAD(&s_ring.active) )
+		{
+		/* A dump (the ring is closed), or our own output under us: only the descriptor - the records are synchronous, or the
+		** output takes it at its next write
+		*/
+		if ( s_ring$closed () || s_ring$mine () )
+			{
+			g_logoutput = a_fd;
+			return;
+			}
+
+		__util$logflush (0);
+
+		s_ring$olock ();
+		g_logoutput = a_fd;
+		s_ring$fdreset ();
+		s_ring.fswitch = 1;			/* A record in part to the old one goes whole to the new one	*/
+		s_ring$ounlock ();
+
+		return;
+		}
+#endif
+
+	g_logoutput = a_fd;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Start a record: the event (time, thread id, code, severity) and its prefix.  The synchronous output renders the
+**	prefix into <a_out> as before (s_util$prefix()); with the ring on, the time is CLOCK_REALTIME at the call and the
+**	prefix is only reserved - the octets it will take are left in <a_out>, so the record is laid out (and cut) the same.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_out	- the record buffer, at least UTIL$K_PFXMAX octets
+**	a_ev	- receives the event
+**	a_sev	- the severity, STS$K_*
+**	a_cond	- the condition value, 0 - none
+**	a_fac	- the facility name of a $LOG* record, NULL - none
+**
+**  COMPLETION STATUS:
+**	The octets of the prefix at the start of <a_out>.
+**--
+*/
+static	int	s_util$logbegin (
+		char		*a_out,
+		UTIL$LOGEV	*a_ev,
+		unsigned	a_sev,
+		unsigned	a_cond,
+	const char		*a_fac
+		)
+{
+	a_ev->sev = a_sev;
+	a_ev->cond = a_cond;
+	a_ev->fac = a_fac;
+
+#ifndef	_WIN32
+	if ( UTIL$ATOMIC_LOAD(&s_ring.active) )
+		{
+		clock_gettime (CLOCK_REALTIME, &a_ev->ts);
+		a_ev->tid = s_util$gettid ();
+		a_ev->ring = 1;
+		a_ev->pfxlen = s_util$pfxlen (a_ev->tid);
+		memset (a_out, ' ', (size_t) a_ev->pfxlen);	/* Not read by the ring; a defined content for whoever else looks at <a_out>	*/
+
+		return	a_ev->pfxlen;
+		}
+#endif
+
+	a_ev->ring = 0;
+
+	return	a_ev->pfxlen = s_util$prefix (a_out);
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	End a record started by s_util$logbegin(): the synchronous output writes it, the ring takes its body.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_out	- the record, the prefix (rendered or reserved) included
+**	a_olen	- its length, octets
+**	a_ev	- the event of s_util$logbegin()
+**--
+*/
+static	void	s_util$logsink (
+		char		*a_out,
+		int		a_olen,
+		UTIL$LOGEV	*a_ev
+		)
+{
+#ifndef	_WIN32
+	if ( a_ev->ring )
+		{
+		s_ring$put (a_ev, UTIL$K_LR_REC, a_out, (unsigned) (a_olen - a_ev->pfxlen));
+		return;
+		}
+#else
+	(void) a_ev;
+#endif
+
+	s_util$logwrite (g_logoutput, a_out, (size_t) a_olen);
+}
+
+/* A line without a prefix (__util$out(), the lines of $DUMPHEX): the synchronous output writes it, the ring takes it with its event */
+static	void	s_util$lograw (
+		char		*a_out,
+		int		a_olen
+		)
+{
+#ifndef	_WIN32
+	UTIL$LOGEV	l_ev;
+
+	if ( UTIL$ATOMIC_LOAD(&s_ring.active) )
+		{
+		clock_gettime (CLOCK_REALTIME, &l_ev.ts);
+		l_ev.tid = s_util$gettid ();
+		l_ev.sev = STS$K_INFO;
+		l_ev.cond = 0;
+		l_ev.fac = "RAW";
+		l_ev.pfxlen = 0;
+		l_ev.ring = 1;
+
+		s_ring$put (&l_ev, UTIL$K_LR_RAW, a_out, (unsigned) a_olen);
+		return;
+		}
+#endif
+
+	s_util$logwrite (g_logoutput, a_out, (size_t) a_olen);
+}
+
+/*
+ * A record cut to fit the buffer gets a visible mark: " [BUFOVF]" ends the text in place of its last octets.
+ * <a_olen> is the length the formatting asked for (it may be beyond <a_max>); returns the length of the record text.
+ */
+static int	s_util$cutmark (
+		char *		a_out,
+		int		a_olen,
+		int		a_max
+		)
+{
+static const char l_mark [] = " [BUFOVF]";
+
+	if ( a_olen <= a_max )
+		return	a_olen;
+
+	memcpy (a_out + a_max - (int) (sizeof(l_mark) - 1), l_mark, sizeof(l_mark) - 1);
+
+	return	a_max;
+}
+
+
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Turn the log ring on (TheWorks 50-3): from now on the records of $LOG/$LOG_FAO/$PUTMSG/$PUTMSG_FAO/$TRACE/$DUMPHEX/
+**	__util$out() are formatted at the call into an in-process ring and written out by __util$logdrain()/__util$logflush()
+**	(the loop of the program calls them) instead of a write() per record.  See utility_routines.h for the policy.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_size	- the ring size, octets, UTIL$K_RINGMIN ... 2 GiB; 0 - UTIL$K_RINGDEF (1 MiB)
+**	a_flags	- UTIL$M_LOGRING_SEQ (print the sequence number), UTIL$M_LOGRING_USEC (print microseconds), or 0
+**	a_exitms - the time limit of the flush at the exit and after a FATAL record, ms; 0 - UTIL$K_EXITMS (2000)
+**	a_waitms - the time limit an ERROR/FATAL record waits for room, ms; 0 - UTIL$K_WAITMS (1000)
+**
+**  IMPLICIT OUTPUTS:
+**	The ring; pthread_atfork() and atexit() handlers, registered once per process.
+**
+**  RETURN VALUE:
+**	STS$K_SUCCESS	- the ring is on;
+**	UTIL$S_INVARG	- <a_size> is out of range or <a_flags> has unknown bits;
+**	UTIL$_LOGACTIVE	- the ring is on already;
+**	UTIL$_LOGCLOSED	- a crash dump closed the ring before: it stays closed;
+**	UTIL$_LOGNOTSUP	- no ring on this platform (Windows);
+**	STS$K_ERROR	- no memory (errno), or the handlers could not be registered.
+**--
+*/
+unsigned	__util$logring_init (
+		size_t		a_size,
+		unsigned	a_flags,
+		unsigned	a_exitms,
+		unsigned	a_waitms
+		)
+{
+#ifdef	_WIN32
+	(void) a_size; (void) a_flags; (void) a_exitms; (void) a_waitms;
+
+	return	UTIL$_LOGNOTSUP;
+#else
+uint8_t	*l_buf;
+char	*l_stg;
+const char *l_env;
+time_t	l_now;
+struct tm l_tm;
+
+	if ( !a_size )
+		a_size = UTIL$K_RINGDEF;
+
+	if ( (a_size < UTIL$K_RINGMIN) || ((uint64_t) a_size > UTIL$K_RINGMAX) || (a_flags & ~(UTIL$M_LOGRING_SEQ | UTIL$M_LOGRING_USEC)) )
+		return	UTIL$S_INVARG;
+
+	if ( UTIL$K_CR_CLOSED == __atomic_load_n (&s_crashing, __ATOMIC_SEQ_CST) )
+		return	UTIL$_LOGCLOSED;			/* After a crash dump the ring stays closed	*/
+
+	/* The arguments first; then STARLET_LOGRING=OFF (or 0, NO): the ring stays off, the log is synchronous - for a debugger	*/
+	if ( (l_env = getenv ("STARLET_LOGRING")) && (!strcasecmp (l_env, "OFF") || !strcmp (l_env, "0") || !strcasecmp (l_env, "NO")) )
+		return	UTIL$_LOGOFF;
+
+	a_size &= ~(size_t) 7;
+
+	if ( !(l_buf = malloc (a_size)) )
+		return	STS$K_ERROR;
+
+	if ( !(l_stg = malloc (UTIL$K_STGSZ)) )
+		{
+		free (l_buf);
+		return	STS$K_ERROR;
+		}
+
+	s_ring$olock ();
+	s_ring$lock ();
+
+	if ( UTIL$ATOMIC_LOAD(&s_ring.active) )
+		{
+		s_ring$unlock ();
+		s_ring$ounlock ();
+		free (l_buf);
+		free (l_stg);
+
+		return	UTIL$_LOGACTIVE;
+		}
+
+	if ( !s_ring.atfork )
+		{
+		if ( pthread_atfork (s_ring$prefork, s_ring$postfork, s_ring$child) || atexit (s_ring$atexit) )
+			{
+			s_ring$unlock ();
+			s_ring$ounlock ();
+			free (l_buf);
+			free (l_stg);
+
+			return	STS$K_ERROR;
+			}
+
+		s_ring.atfork = 1;
+		}
+
+	if ( s_crash$install () )
+		{
+		s_ring$unlock ();
+		s_ring$ounlock ();
+		free (l_buf);
+		free (l_stg);
+
+		return	STS$K_ERROR;
+		}
+
+	l_now = time (NULL);
+	localtime_r (&l_now, &l_tm);
+	__atomic_store_n (&s_util$tzoff, (long) l_tm.tm_gmtoff, __ATOMIC_RELAXED);	/* For the time of LOGCRASH (no localtime_r() there)	*/
+
+	s_ring$clear ();
+	s_ring.buf = l_buf;
+	s_ring.stg = l_stg;
+	s_ring.size = a_size;
+	s_ring.hyst = $MAX(a_size / 8, 2 * UTIL$K_RESERVE);
+	s_ring.flags = a_flags;
+	s_ring.exitms = a_exitms ? a_exitms : UTIL$K_EXITMS;
+	s_ring.waitms = a_waitms ? a_waitms : UTIL$K_WAITMS;
+	s_ring.wrok = 1;
+	s_ring.endleft = 0;
+	s_ring.donesq = s_ring.seq;			/* The sequence numbers are of the process: nothing of this ring is out yet	*/
+	s_ring.pfxc.sec = (time_t) -1;
+	s_ring.ipfxc.sec = (time_t) -1;
+	memset (&s_ring.st, 0, sizeof(s_ring.st));
+	__atomic_store_n (&s_ring.o_written, 0, __ATOMIC_RELAXED);
+	__atomic_store_n (&s_ring.o_wroctets, 0, __ATOMIC_RELAXED);
+	__atomic_store_n (&s_ring.o_partial, 0, __ATOMIC_RELAXED);
+	__atomic_store_n (&s_ring.o_eagain, 0, __ATOMIC_RELAXED);
+	__atomic_store_n (&s_ring.o_fail, 0, __ATOMIC_RELAXED);
+	__atomic_store_n (&s_ring.o_failoct, 0, __ATOMIC_RELAXED);
+	s_ring.fswitch = 0;
+
+	UTIL$ATOMIC_STORE(&s_ring.active, 1);
+
+	s_ring$unlock ();
+	s_ring$ounlock ();
+
+	return	STS$K_SUCCESS;
+#endif
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Give the calling thread an alternate signal stack for the crash dump of the log ring, so a stack overflow in it is
+**	written out too (the thread which called __util$logring_init() has one already).  A thread which has an alternate
+**	stack (of the program, of a sanitizer) keeps it - the handler runs on that one.  The stack (64 KiB) is let go when the
+**	thread ends.  May be called before or after __util$logring_init(), once per thread is enough.
+**
+**  RETURN VALUE:
+**	STS$K_SUCCESS	- the thread has an alternate stack;
+**	STS$K_ERROR	- no memory, or sigaltstack() failed (errno);
+**	UTIL$_LOGNOTSUP	- Windows.
+**--
+*/
+#ifdef	_WIN32
+/* No crash dump on Windows (no ring there) */
+unsigned	__util$logcrash (
+		int		a_sig
+		)
+{
+	(void) a_sig;
+
+	return	UTIL$_LOGNOTSUP;
+}
+#endif
+
+unsigned	__util$logring_thread (void)
+{
+#ifdef	_WIN32
+	return	UTIL$_LOGNOTSUP;
+#else
+	return	s_crash$altstack () ? STS$K_ERROR : STS$K_SUCCESS;
+#endif
+}
+
+#ifndef	_WIN32
+/*
+ * __util$logring_end() after a crash dump (or during one): the dump is waited for (at most exitms + 200 ms, never freed under
+ * it); the ring stays allocated - a thread which crashed may hold its locks - the handlers are taken off, the ring is off.
+ */
+static	unsigned	s_ring$endclosed (void)
+{
+int64_t	l_wend = s_ring$deadline (s_ring.exitms + UTIL$K_CRASHWAITMS);
+
+	while ( (UTIL$K_CR_DUMP == __atomic_load_n (&s_crashing, __ATOMIC_SEQ_CST)) && s_ring$msleft (l_wend) )
+		poll (NULL, 0, 1);
+
+	if ( UTIL$K_CR_DUMP == __atomic_load_n (&s_crashing, __ATOMIC_SEQ_CST) )
+		return	UTIL$_LOGTMO;
+
+	s_crash$remove ();
+	UTIL$ATOMIC_STORE(&s_ring.active, 0);
+
+	return	UTIL$_LOGCLOSED;
+}
+#endif
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Turn the log ring off: flush it within <a_ms>, then the logging is synchronous again.  The records which did not go
+**	out in time are counted as not written (errno ETIMEDOUT): the summary comes with the next record written.  A loss
+**	record still pending is tried once more without blocking; if it does not go out, it is counted as not written too
+**	(the records it reports stay in UTIL$LOGSTAT.lost, never in the failed writes).  A pipe or a terminal is held open by
+**	a descriptor of the ring's own (Linux) until this call: call it before the log descriptor is closed when the reader
+**	is to see the end of the file.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_ms	- the time limit of the flush, ms; 0 - the exit limit of __util$logring_init()
+**
+**  RETURN VALUE:
+**	STS$K_SUCCESS	- all went out, or the ring was off;
+**	UTIL$_LOGWRERR	- all is out or counted, but a part was counted as not written while it waited (a failed write);
+**	UTIL$_LOGTMO	- the time ran out, records were counted as not written.
+**--
+*/
+unsigned	__util$logring_end (
+		unsigned	a_ms
+		)
+{
+#ifdef	_WIN32
+	(void) a_ms;
+
+	return	STS$K_SUCCESS;
+#else
+int		l_done;
+uint64_t	l_fail0;
+
+	if ( !UTIL$ATOMIC_LOAD(&s_ring.active) )
+		return	STS$K_SUCCESS;
+
+	if ( s_ring$mine () )
+		return	UTIL$_LOGTMO;				/* Not inside our own output	*/
+
+	if ( s_ring$closed () )
+		return	s_ring$endclosed ();
+
+	l_fail0 = __atomic_load_n (&s_ring.o_fail, __ATOMIC_RELAXED);
+	l_done = s_ring$wait (a_ms ? a_ms : s_ring.exitms);
+
+	s_ring$olock ();
+
+	/* Once more: records which came in after the wait may go out without waiting	*/
+	if ( UTIL$ATOMIC_LOAD(&s_ring.active) && (UTIL$K_OUT_EMPTY != s_ring$out (0)) )
+		l_done = 0;
+
+	/* A write which failed in that last pass: not a clean success either	*/
+	if ( (1 == l_done) && (__atomic_load_n (&s_ring.o_fail, __ATOMIC_RELAXED) != l_fail0) )
+		l_done = 2;
+
+	s_ring$lock ();
+
+	if ( !UTIL$ATOMIC_LOAD(&s_ring.active) )
+		{
+		/* Switched off meanwhile (the exit handler): what it left over is counted - not a success	*/
+		if ( !l_done && !s_ring.endleft )
+			l_done = 1;
+		if ( (1 == l_done) && (__atomic_load_n (&s_ring.o_fail, __ATOMIC_RELAXED) != l_fail0) )
+			l_done = 2;			/* A write of the other ender failed while we waited	*/
+		s_ring$unlock ();
+		s_ring$ounlock ();
+
+		return	(1 == l_done) ? STS$K_SUCCESS : (2 == l_done) ? UTIL$_LOGWRERR : UTIL$_LOGTMO;
+		}
+
+	/* From here no crash dump can start (it would read what is freed): s_crashing NONE -> ENDING.  A dump which started
+	** first wins: the ring is then never freed (s_ring$endclosed)
+	*/
+	{
+	long	l_st = UTIL$K_CR_NONE;
+
+	if ( !__atomic_compare_exchange_n (&s_crashing, &l_st, UTIL$K_CR_ENDING, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) )
+		{
+		s_ring$unlock ();
+		s_ring$ounlock ();
+
+		return	s_ring$endclosed ();
+		}
+	}
+
+	if ( s_ring$leftovers () )
+		l_done = 0;
+
+	s_crash$remove ();				/* First: no crash dump of a ring which is let go	*/
+	s_ring$clear ();
+	__atomic_store_n (&s_crashing, UTIL$K_CR_NONE, __ATOMIC_SEQ_CST);
+
+	s_ring$unlock ();
+	s_ring$ounlock ();
+
+	return	(1 == l_done) ? STS$K_SUCCESS : (2 == l_done) ? UTIL$_LOGWRERR : UTIL$_LOGTMO;
+#endif
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Write out of the log ring what can go out now without blocking (the loop of the program calls it on every turn,
+**	and when poll() says POLLOUT on the descriptor of __util$logfd()).  A partial write is resumed by the next call.
+**	When another thread is writing the ring out at the moment, returns at once.  A no-op when the ring is off.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_pending - receives the number of records still waiting (the ring, the output buffer, a pending loss
+**		  record); may be NULL
+**
+**  RETURN VALUE:
+**	STS$K_SUCCESS	- done (also with records still waiting: see <a_pending>);
+**	UTIL$_LOGCLOSED	- a crash dump closed the ring: nothing to drain, <a_pending> 0.
+**--
+*/
+unsigned	__util$logdrain (
+		unsigned	*a_pending
+		)
+{
+#ifndef	_WIN32
+	if ( UTIL$ATOMIC_LOAD(&s_ring.active) && s_ring$closed () )
+		{
+		if ( a_pending )
+			*a_pending = 0;
+
+		return	UTIL$_LOGCLOSED;			/* A crash dump closed the ring: nothing to drain	*/
+		}
+
+	if ( UTIL$ATOMIC_LOAD(&s_ring.active) && s_ring$otrylock () )
+		{
+		if ( UTIL$ATOMIC_LOAD(&s_ring.active) )
+			s_ring$out (s_ring.hyst);		/* One pass, up to the end of the ring seen at its start	*/
+		s_ring$ounlock ();
+		}
+#endif
+
+	return	__util$logfd (NULL, a_pending);
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	Write the log ring out synchronously, waiting for the descriptor up to <a_ms>: before the program writes to the log
+**	descriptor past the log routines, before it exits, after a burst it wants out now.  A no-op when the ring is off.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_ms	- the time limit, ms; 0 - the exit limit of __util$logring_init()
+**
+**  RETURN VALUE:
+**	STS$K_SUCCESS	- all out (or the ring is off);
+**	UTIL$_LOGWRERR	- done, but a part was counted as not written (a failed write, or left when the ring was switched off);
+**	UTIL$_LOGTMO	- the time ran out, records are still waiting (or the caller's own output is under it);
+**	UTIL$_LOGCLOSED	- a crash dump closed the ring: nothing to flush.
+**--
+*/
+unsigned	__util$logflush (
+		unsigned	a_ms
+		)
+{
+#ifndef	_WIN32
+	if ( UTIL$ATOMIC_LOAD(&s_ring.active) )
+		{
+		if ( s_ring$closed () )
+			return	UTIL$_LOGCLOSED;		/* A crash dump closed the ring	*/
+
+		if ( s_ring$mine () )
+			return	UTIL$_LOGTMO;			/* Our own output under us: no wait for ourselves	*/
+
+		switch ( s_ring$wait (a_ms ? a_ms : s_ring.exitms) )
+			{
+			case 1:	return	STS$K_SUCCESS;
+			case 2:	return	UTIL$_LOGWRERR;		/* Out, but a part counted as not written (UTIL$LOGSTAT.ringfail)	*/
+			default:return	UTIL$_LOGTMO;
+			}
+		}
+#else
+	(void) a_ms;
+#endif
+	return	STS$K_SUCCESS;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	The log descriptor and whether anything waits to be written to it - for the poll() of the program's loop: with
+**	<*a_pending> non-zero it asks POLLOUT on <*a_fd> and calls __util$logdrain() when it comes.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_fd	  - receives the log descriptor; may be NULL
+**	a_pending - receives the number of records waiting (0 with the ring off); may be NULL
+**
+**  RETURN VALUE:
+**	STS$K_SUCCESS.
+**--
+*/
+unsigned	__util$logfd (
+		int		*a_fd,
+		unsigned	*a_pending
+		)
+{
+uint64_t	l_n = 0;
+
+	if ( a_fd )
+		*a_fd = g_logoutput;
+
+#ifndef	_WIN32
+	if ( a_pending && UTIL$ATOMIC_LOAD(&s_ring.active) )
+		{
+		s_ring$lock ();
+		l_n = s_ring.nrec + (s_ring.loss.count ? 1 : 0);
+		s_ring$unlock ();
+
+		l_n += (uint64_t) __atomic_load_n (&s_ring.stgpend, __ATOMIC_RELAXED);
+		}
+#endif
+
+	if ( a_pending )
+		*a_pending = (unsigned) $MIN(l_n, (uint64_t) UINT_MAX);
+
+	return	STS$K_SUCCESS;
+}
+
+/*
+**++
+**  FUNCTIONAL DESCRIPTION:
+**
+**	The counters of the log output: the ring (see UTIL$LOGSTAT) and the write failures (counted with the ring off too).
+**	Takes only the input lock of the ring, never waits for a write-out.  The counters of the ring are zeroed by
+**	__util$logring_init() and kept after __util$logring_end(); with no output under way, exactly
+**	accepted = written + ringfail + pending; the records lost are counted apart (lost).  wrfail* are of the process.
+**
+**  FORMAL PARAMETERS:
+**
+**	a_st	- receives the counters
+**
+**  RETURN VALUE:
+**	STS$K_SUCCESS; UTIL$S_INVARG - <a_st> is NULL.
+**--
+*/
+unsigned	__util$logstat (
+		UTIL$LOGSTAT	*a_st
+		)
+{
+#ifndef	_WIN32
+int	l_closed;
+#endif
+
+	if ( !a_st )
+		return	UTIL$S_INVARG;
+
+	memset (a_st, 0, sizeof(*a_st));
+
+#ifndef	_WIN32
+	l_closed = s_ring$closed ();
+
+	if ( !l_closed )				/* After a dump the counters are frozen - and a crashed thread may hold the lock	*/
+		s_ring$lock ();
+
+	*a_st = s_ring.st;
+	a_st->seq = s_ring.seq;
+	a_st->active = (unsigned) UTIL$ATOMIC_LOAD(&s_ring.active);
+	a_st->flags = s_ring.flags;
+	a_st->size = s_ring.size;
+	a_st->used = s_ring.head - s_ring.tail;
+	a_st->pending = s_ring.nrec;
+	a_st->losspend = s_ring.loss.count;
+	a_st->closed = (unsigned) l_closed;
+	a_st->dumped = __atomic_load_n (&s_ring.dumped, __ATOMIC_RELAXED);
+	a_st->dumpoctets = __atomic_load_n (&s_ring.dumpoctets, __ATOMIC_RELAXED);
+
+	if ( !l_closed )
+		s_ring$unlock ();
+
+	a_st->pending += (uint64_t) __atomic_load_n (&s_ring.stgpend, __ATOMIC_RELAXED);
+	a_st->written = __atomic_load_n (&s_ring.o_written, __ATOMIC_RELAXED);
+	a_st->wroctets = __atomic_load_n (&s_ring.o_wroctets, __ATOMIC_RELAXED);
+	a_st->partial = __atomic_load_n (&s_ring.o_partial, __ATOMIC_RELAXED);
+	a_st->eagain = __atomic_load_n (&s_ring.o_eagain, __ATOMIC_RELAXED);
+	a_st->ringfail = __atomic_load_n (&s_ring.o_fail, __ATOMIC_RELAXED);
+	a_st->ringfailoctets = __atomic_load_n (&s_ring.o_failoct, __ATOMIC_RELAXED);
+#endif
+
+	s_util$wflock ();
+	a_st->wrfail = s_wftot_recs;
+	a_st->wrfailoctets = s_wftot_octets;
+	a_st->wrsums = s_wftot_sums;
+	a_st->wrfailpend = s_wfail.recs;
+	s_util$wfunlock ();
+
+	return	STS$K_SUCCESS;
+}
+
 
 
 unsigned	__util$putmsg
@@ -691,11 +4205,12 @@ va_list arglist;
 char	out[UTIL$SZ_OUTBUF + 8];
 int	olen, sev;
 EMSG_RECORD *msgrec;
+UTIL$LOGEV l_ev;
 
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec <PID/TID> " prefix
 	*/
-	olen = s_util$prefix (out);				/* "DD-MM-YYYY HH:MM:SS.msc <tid> " */
+	olen = s_util$logbegin (out, &l_ev, $SEV(sts), sts, NULL);	/* "DD-MM-YYYY HH:MM:SS.msc <tid> ", or its room */
 
 	if ( 1 & __util$getmsg(sts, &msgrec) )				/* Retrieve the message record */
 		{
@@ -709,14 +4224,14 @@ EMSG_RECORD *msgrec;
 			$FAC(sts), $FAC(sts), sev, sev, (unsigned) $MSG(sts), (int) $MSG(sts));
 		}
 
-	/* (v)snprintf() returns the length it WOULD have written - clamp before appending */
-	olen = $MIN(olen, UTIL$SZ_OUTBUF - 1);
+	/* (v)snprintf() returns the length it WOULD have written - clamp before appending, a cut record is marked */
+	olen = s_util$cutmark(out, olen, UTIL$SZ_OUTBUF - 1);
 
 	/* Add <LF> at end of record*/
 	out[olen++] = '\n';
 
 	/* Write to file and flush buffer depending on severity level */
-	s_util$logwrite (g_logoutput, out, olen);
+	s_util$logsink (out, olen, &l_ev);
 
 	/* ARL - for android logcat */
 	#ifdef ANDROID_LOGCAT
@@ -765,11 +4280,12 @@ const char	lfmt [] = {"[%s:%u] "},
 char	out[UTIL$SZ_OUTBUF + 8];
 int	olen, sev;
 EMSG_RECORD *msgrec;
+UTIL$LOGEV l_ev;
 
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec <PID/TID> " prefix
 	*/
-	olen = s_util$prefix (out);				/* "DD-MM-YYYY HH:MM:SS.msc <tid> " */
+	olen = s_util$logbegin (out, &l_ev, $SEV(sts), sts, NULL);	/* "DD-MM-YYYY HH:MM:SS.msc <tid> ", or its room */
 	olen += __mod
 		? snprintf (out + olen, UTIL$SZ_OUTBUF - olen, mfmt, __mod, __fi, __li)
 		: snprintf (out + olen, UTIL$SZ_OUTBUF - olen, lfmt, __fi, __li);
@@ -789,13 +4305,13 @@ EMSG_RECORD *msgrec;
 		}
 
 
-	olen = $MIN(UTIL$SZ_OUTBUF - 1, olen);
+	olen = s_util$cutmark(out, olen, UTIL$SZ_OUTBUF - 1);	/* A cut record is marked */
 
 	/* Add <LF> at end of record*/
 	out[olen++] = '\n';
 
 	/* Write to file and flush buffer depending on severity level */
-	s_util$logwrite (g_logoutput, out, olen);
+	s_util$logsink (out, olen, &l_ev);
 
 	/* ARL - for android logcat */
 	#ifdef ANDROID_LOGCAT
@@ -840,8 +4356,10 @@ unsigned short	bodylen = 0;
 int	olen, sev, n, l_fas;
 fao_prm_t	prm [16];
 EMSG_RECORD *msgrec;
+UTIL$LOGEV l_ev;
+int	l_cut;
 
-	olen = s_util$prefix (out);				/* "DD-MM-YYYY HH:MM:SS.msc <tid> " */
+	olen = s_util$logbegin (out, &l_ev, $SEV(sts), sts, NULL);	/* "DD-MM-YYYY HH:MM:SS.msc <tid> ", or its room */
 
 	olen = $MIN(UTIL$SZ_OUTBUF - 1, olen);
 
@@ -883,11 +4401,12 @@ EMSG_RECORD *msgrec;
 		olen = $MIN(olen, UTIL$SZ_OUTBUF - 1);
 
 		l_fas = __util$faol (msgrec->text, &bodylen, &bodydsc, prm, n);
-		if ( (int) bodylen > (UTIL$SZ_OUTBUF - olen - 1) )
+		/* The envelope and the body do not fit together: cut, and marked as the FAO buffer overflow is (TheWorks 50-3) */
+		if ( (l_cut = ((int) bodylen > (UTIL$SZ_OUTBUF - olen - 1))) )
 			bodylen = (unsigned short) (UTIL$SZ_OUTBUF - olen - 1);
 		memcpy (out + olen, body, (size_t) bodylen);
 		olen += (int) bodylen;
-		olen = s_util$faomark (out, olen, l_fas);
+		olen = s_util$faomark (out, olen, ((1 & l_fas) && l_cut) ? FAO$K_BUFOVF : l_fas);
 		}
 	else	{							/* No record - the default diagnostic */
 		sev = $SEV(sts);
@@ -898,7 +4417,7 @@ EMSG_RECORD *msgrec;
 	olen = $MIN(UTIL$SZ_OUTBUF - 1, olen);
 	out[olen++] = '\n';
 
-	s_util$logwrite (g_logoutput, out, olen);
+	s_util$logsink (out, olen, &l_ev);
 
 	return	sts;
 }
@@ -932,8 +4451,10 @@ unsigned short	bodylen = 0;
 int	olen, sev, n, l_fas;
 fao_prm_t	prm [16];
 EMSG_RECORD *msgrec;
+UTIL$LOGEV l_ev;
+int	l_cut;
 
-	olen = s_util$prefix (out);				/* "DD-MM-YYYY HH:MM:SS.msc <tid> " */
+	olen = s_util$logbegin (out, &l_ev, $SEV(sts), sts, NULL);	/* "DD-MM-YYYY HH:MM:SS.msc <tid> ", or its room */
 	olen += __mod
 		? snprintf (out + olen, UTIL$SZ_OUTBUF - olen, mfmt, __mod, __fi, __li)
 		: snprintf (out + olen, UTIL$SZ_OUTBUF - olen, lfmt, __fi, __li);
@@ -967,11 +4488,12 @@ EMSG_RECORD *msgrec;
 		olen = $MIN(olen, UTIL$SZ_OUTBUF - 1);
 
 		l_fas = __util$faol (msgrec->text, &bodylen, &bodydsc, prm, n);
-		if ( (int) bodylen > (UTIL$SZ_OUTBUF - olen - 1) )
+		/* The envelope and the body do not fit together: cut, and marked as the FAO buffer overflow is (TheWorks 50-3) */
+		if ( (l_cut = ((int) bodylen > (UTIL$SZ_OUTBUF - olen - 1))) )
 			bodylen = (unsigned short) (UTIL$SZ_OUTBUF - olen - 1);
 		memcpy (out + olen, body, (size_t) bodylen);
 		olen += (int) bodylen;
-		olen = s_util$faomark (out, olen, l_fas);
+		olen = s_util$faomark (out, olen, ((1 & l_fas) && l_cut) ? FAO$K_BUFOVF : l_fas);
 		}
 	else	{
 		sev = $SEV(sts);
@@ -982,7 +4504,7 @@ EMSG_RECORD *msgrec;
 	olen = $MIN(UTIL$SZ_OUTBUF - 1, olen);
 	out[olen++] = '\n';
 
-	s_util$logwrite (g_logoutput, out, olen);
+	s_util$logsink (out, olen, &l_ev);
 
 	return	sts;
 }
@@ -1038,13 +4560,14 @@ const char	__fmt [] = {"[%s\\%s:%u] %%%s-%c:  "},
 	l_lfmt [] = {"[%s:%u] %%%s-%c:  "};
 char	out[UTIL$SZ_OUTBUF + 8];
 unsigned olen, l_sev = s_util$sev (sev), l_opcom = sev & STS$M_SYSLOG;
+UTIL$LOGEV l_ev;
 
 
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]-E-:" prefix;
 	** with no module name it is "[<function>:<line>]" as $trace() and $putmsgd() print it
 	*/
-	olen = s_util$prefix (out);				/* "DD-MM-YYYY HH:MM:SS.msc <tid> " */
+	olen = s_util$logbegin (out, &l_ev, l_sev, 0, fac);	/* "DD-MM-YYYY HH:MM:SS.msc <tid> ", or its room */
 	olen += __mod
 		? snprintf (out + olen, UTIL$SZ_OUTBUF - olen, __fmt, __mod, __func, __line, fac, s_severity[l_sev])
 		: snprintf (out + olen, UTIL$SZ_OUTBUF - olen, l_lfmt, __func, __line, fac, s_severity[l_sev]);
@@ -1054,13 +4577,13 @@ unsigned olen, l_sev = s_util$sev (sev), l_opcom = sev & STS$M_SYSLOG;
 	olen += vsnprintf(out + olen, UTIL$SZ_OUTBUF - olen, fmt, arglist);
 	va_end (arglist);
 
-	olen = $MIN(olen, UTIL$SZ_OUTBUF - 1);
+	olen = (unsigned) s_util$cutmark(out, (int) $MIN(olen, (unsigned) INT_MAX), UTIL$SZ_OUTBUF - 1);	/* A cut record is marked */
 
 	/* Add <LF> at end of record*/
 	out[olen++] = '\n';
 
 	/* Write to file and flush buffer depending on severity level */
-	s_util$logwrite (g_logoutput, out, olen);
+	s_util$logsink (out, (int) olen, &l_ev);
 
 		/* ARL - for android logcat */
 	#ifdef ANDROID_LOGCAT
@@ -1137,9 +4660,11 @@ unsigned short	l_bodylen = 0;
 unsigned l_olen, l_isev = s_util$sev (a_sev), l_opcom = a_sev & STS$M_SYSLOG;
 int	l_n, l_fas;
 fao_prm_t	l_prm [16];
+UTIL$LOGEV l_ev;
+int	l_cut;
 
 	/* "DD-MM-YYYY HH:MM:SS.msc <tid> " + [mod\func:line] (or [func:line] with no module) + %<fac>-<s>: */
-	l_olen = s_util$prefix (l_out);
+	l_olen = (unsigned) s_util$logbegin (l_out, &l_ev, l_isev, 0, a_fac);
 	l_olen += a_mod
 		? snprintf (l_out + l_olen, UTIL$SZ_OUTBUF - l_olen, l_fmt, a_mod, a_func, a_line, a_fac, s_severity[l_isev])
 		: snprintf (l_out + l_olen, UTIL$SZ_OUTBUF - l_olen, l_lfmt, a_func, a_line, a_fac, s_severity[l_isev]);
@@ -1158,15 +4683,15 @@ fao_prm_t	l_prm [16];
 	va_end (l_arglist);
 
 	l_fas = __util$faol (a_ctl, &l_bodylen, &l_bodydsc, l_prm, l_n);
-	if ( (int) l_bodylen > (int) (UTIL$SZ_OUTBUF - l_olen - 1) )
+	if ( (l_cut = ((int) l_bodylen > (int) (UTIL$SZ_OUTBUF - l_olen - 1))) )	/* Cut: marked as BUFOVF */
 		l_bodylen = (unsigned short) (UTIL$SZ_OUTBUF - l_olen - 1);
 	memcpy (l_out + l_olen, l_body, (size_t) l_bodylen);
 	l_olen += l_bodylen;
-	l_olen = (unsigned) s_util$faomark (l_out, (int) l_olen, l_fas);
+	l_olen = (unsigned) s_util$faomark (l_out, (int) l_olen, ((1 & l_fas) && l_cut) ? FAO$K_BUFOVF : l_fas);
 
 	l_out[l_olen++] = '\n';
 
-	s_util$logwrite (g_logoutput, l_out, l_olen);
+	s_util$logsink (l_out, (int) l_olen, &l_ev);
 
 	/* ARL - for android logcat */
 	#ifdef ANDROID_LOGCAT
@@ -2033,11 +5558,12 @@ const char	l_fmt [] = {"[%s:%u] Dump of %u octets follows:"};
 char	l_out[256];
 unsigned char *l_src = (unsigned char *) a_src, l_low, l_high;
 unsigned l_olen = 0, i, j;
+UTIL$LOGEV l_ev;
 
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
 	*/
-	l_olen = s_util$prefix (l_out);			/* "DD-MM-YYYY HH:MM:SS.msc <tid> " */
+	l_olen = (unsigned) s_util$logbegin (l_out, &l_ev, STS$K_INFO, 0, "DUMP");	/* "DD-MM-YYYY HH:MM:SS.msc <tid> ", or its room */
 	l_olen += snprintf (l_out + l_olen, sizeof(l_out) - 1 - l_olen, l_fmt, a__fi, a__li, a_srclen);
 
 
@@ -2045,7 +5571,7 @@ unsigned l_olen = 0, i, j;
 	l_olen = $MIN(sizeof(l_out) - 1, l_olen);
 	l_out[l_olen++] = '\n';
 
-	s_util$logwrite (g_logoutput, l_out, l_olen );
+	s_util$logsink (l_out, (int) l_olen, &l_ev);
 
 	memset(l_out, ' ', UTILS$SZ_HEXWIDTH);
 
@@ -2074,7 +5600,7 @@ unsigned l_olen = 0, i, j;
 		l_out[UTILS$SZ_HEXWIDTH - 1] = '\n';
 
 		/* Write to file and flush buffer depending on severity level */
-		s_util$logwrite (g_logoutput, l_out, UTILS$SZ_HEXWIDTH );
+		s_util$lograw (l_out, UTILS$SZ_HEXWIDTH);
 		}
 
 	if ( a_srclen % 16 )
@@ -2099,7 +5625,7 @@ unsigned l_olen = 0, i, j;
 		l_out[UTILS$SZ_HEXWIDTH - 1] = '\n';
 
 		/* Write to file and flush buffer depending on severity level */
-		s_util$logwrite (g_logoutput, l_out, UTILS$SZ_HEXWIDTH );
+		s_util$lograw (l_out, UTILS$SZ_HEXWIDTH);
 		}
 }
 
@@ -2217,6 +5743,7 @@ const char	lfmt [] = {"[%s:%u] "},
 	mfmt [] = {"[%s\\%s:%u] "};
 char	out[1024];
 int	olen, len;
+UTIL$LOGEV l_ev;
 
 	if ( !cond )
 		return;
@@ -2225,7 +5752,7 @@ int	olen, len;
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec [<function>\<line>]" prefix
 	*/
-	olen = s_util$prefix (out);				/* "DD-MM-YYYY HH:MM:SS.msc <tid> " */
+	olen = s_util$logbegin (out, &l_ev, STS$K_INFO, 0, "TRACE");	/* "DD-MM-YYYY HH:MM:SS.msc <tid> ", or its room */
 	olen += __mod
 		? snprintf (out + olen, sizeof(out) - olen, mfmt, __mod, __fi, __li)
 		: snprintf (out + olen, sizeof(out) - olen, lfmt, __fi, __li);
@@ -2243,13 +5770,13 @@ int	olen, len;
 	olen += vsnprintf(out + olen, sizeof(out) - olen, fmt, arglist);
 	va_end (arglist);
 
-	olen = $MIN(olen, sizeof(out) - 1);
+	olen = s_util$cutmark(out, olen, (int) sizeof(out) - 1);	/* A cut record is marked */
 
 	/* Add <LF> at end of record*/
 	out[olen++] = '\n';
 
 	/* Write to file and flush buffer */
-	s_util$logwrite (g_logoutput, out, olen );
+	s_util$logsink (out, olen, &l_ev);
 
 
 
@@ -2297,12 +5824,13 @@ va_list arglist;
 const char lfmt [] = "%%%s-%C: ";
 char	out[UTIL$SZ_OUTBUF + 8];
 unsigned olen, l_sev = s_util$sev (sev), opcom = sev & STS$M_SYSLOG;
+UTIL$LOGEV l_ev;
 
 	/*
 	** Out to buffer "DD-MM-YYYY HH:MM:SS.msec <tid> %<FAC>-E: " prefix; the severity is clamped
 	** after STS$M_SYSLOG is gone, see s_util$sev()
 	*/
-	olen = s_util$prefix (out);				/* "DD-MM-YYYY HH:MM:SS.msc <tid> " */
+	olen = s_util$logbegin (out, &l_ev, l_sev, 0, fac);	/* "DD-MM-YYYY HH:MM:SS.msc <tid> ", or its room */
 	olen += snprintf (out + olen, UTIL$SZ_OUTBUF - olen, lfmt, fac, s_severity[l_sev]);
 	olen = $MIN(olen, UTIL$SZ_OUTBUF - 1);
 
@@ -2310,13 +5838,13 @@ unsigned olen, l_sev = s_util$sev (sev), opcom = sev & STS$M_SYSLOG;
 	olen += vsnprintf(out + olen, UTIL$SZ_OUTBUF - olen, fmt, arglist);
 	va_end (arglist);
 
-	olen = $MIN(olen, UTIL$SZ_OUTBUF - 1);			/* Not sizeof(out): the padding is uninitialized	*/
+	olen = (unsigned) s_util$cutmark(out, (int) $MIN(olen, (unsigned) INT_MAX), UTIL$SZ_OUTBUF - 1);	/* Not sizeof(out): the padding is uninitialized; a cut record is marked */
 
 	/* Add <LF> at end of record*/
 	out[olen++] = '\n';
 
 	/* Write to file and flush buffer depending on severity level */
-	s_util$logwrite (g_logoutput, out, olen);
+	s_util$logsink (out, (int) olen, &l_ev);
 
 	/* ARL - for android logcat */
 	#ifdef ANDROID_LOGCAT
@@ -2383,11 +5911,13 @@ unsigned short	l_bodylen = 0;
 unsigned l_olen, l_isev = s_util$sev (a_sev), l_opcom = a_sev & STS$M_SYSLOG;
 int	l_n, l_fas;
 fao_prm_t	l_prm [16];
+UTIL$LOGEV l_ev;
+int	l_cut;
 
 	/* The same sanity clamp as __util$log() applies, after STS$M_SYSLOG is gone	*/
 
 	/* "DD-MM-YYYY HH:MM:SS.msc <tid> " + the %<fac>-<S>: envelope	*/
-	l_olen = s_util$prefix (l_out);
+	l_olen = (unsigned) s_util$logbegin (l_out, &l_ev, l_isev, 0, a_fac);
 	l_olen += snprintf (l_out + l_olen, UTIL$SZ_OUTBUF - l_olen, l_fmt, a_fac, s_severity[l_isev]);
 	l_olen = $MIN(l_olen, UTIL$SZ_OUTBUF - 1);
 
@@ -2404,15 +5934,15 @@ fao_prm_t	l_prm [16];
 	va_end (l_arglist);
 
 	l_fas = __util$faol (a_ctl, &l_bodylen, &l_bodydsc, l_prm, l_n);
-	if ( (int) l_bodylen > (int) (UTIL$SZ_OUTBUF - l_olen - 1) )
+	if ( (l_cut = ((int) l_bodylen > (int) (UTIL$SZ_OUTBUF - l_olen - 1))) )	/* Cut: marked as BUFOVF */
 		l_bodylen = (unsigned short) (UTIL$SZ_OUTBUF - l_olen - 1);
 	memcpy (l_out + l_olen, l_body, (size_t) l_bodylen);
 	l_olen += l_bodylen;
-	l_olen = (unsigned) s_util$faomark (l_out, (int) l_olen, l_fas);
+	l_olen = (unsigned) s_util$faomark (l_out, (int) l_olen, ((1 & l_fas) && l_cut) ? FAO$K_BUFOVF : l_fas);
 
 	l_out[l_olen++] = '\n';
 
-	s_util$logwrite (g_logoutput, l_out, l_olen);
+	s_util$logsink (l_out, (int) l_olen, &l_ev);
 
 	/* ARL - for android logcat */
 	#ifdef ANDROID_LOGCAT
@@ -2595,9 +6125,13 @@ int	fd = -1;
 	 * a descriptor given to __util$setlogfd() is the caller's, not closed.
 	 */
 	if ( s_logpathlen && (g_logoutput > STDERR_FILENO) && (g_logoutput != fd) )
-		close (g_logoutput);
+		{
+		int	l_old = g_logoutput;
 
-	g_logoutput = fd;
+		s_util$setfd (fd);				/* The ring writes out to the old file first	*/
+		close (l_old);
+		}
+	else	s_util$setfd (fd);
 
 	/* Kept for __util$rotatelogfile(); a name too long for it disables rotation	*/
 	s_logpathlen = strnlen(logfile, sizeof(s_logpath));
@@ -2639,7 +6173,7 @@ int	__util$setlogfd	(
 	if ( a_fd < 0 )
 		return	STS$K_ERROR;
 
-	g_logoutput = a_fd;
+	s_util$setfd (a_fd);						/* With the ring on: what waits goes out first	*/
 	s_logpathlen = 0;						/* Not a file of ours: never rotated	*/
 
 	return	STS$K_SUCCESS;
@@ -3693,14 +7227,15 @@ int	olen = 0;
 	olen += vsnprintf(out, sizeof(out) - 1, fmt, arglist);
 	va_end (arglist);
 
-	/* vsnprintf() returns the length it WOULD have written - clamp before appending */
-	olen = $MIN(olen, (int) sizeof(out) - 1);
+	/* vsnprintf() returns the length it WOULD have written - clamp before appending; it wrote sizeof(out) - 2 octets at most
+	** and its NUL after them (the NUL went into the log up to 1.9.11); a cut line is marked */
+	olen = s_util$cutmark(out, olen, (int) sizeof(out) - 2);
 
 	/* Add <LF> at end of record*/
 	out[olen++] = '\n';
 
 	/* Write to file and flush buffer depending on severity level */
-	s_util$logwrite (g_logoutput, out, olen);
+	s_util$lograw (out, olen);
 
 	return	STS$K_SUCCESS;
 }

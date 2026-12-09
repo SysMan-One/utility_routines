@@ -13,7 +13,7 @@ systems and embedded work. Portable GNU C11 (GCC, Clang, MinGW-w64; not MSVC); t
 
 | Module | Prefix | What it provides |
 |--------|--------|------------------|
-| `utility_routines` | `__util$` / `$LOG` | Logging (`$LOG`, `$LOG_FAO`, `$TRACE`, `$DUMPHEX`), OpenVMS-style message catalogues (`$PUTMSG_FAO`), ASCIC counted strings, hex/UUID conversion, base64, CRC-32, command-line **and** config-file option parsing, spinlock-protected queues, wildcard matching (`*` a run, `%`/`?` one octet). |
+| `utility_routines` | `__util$` / `$LOG` | Logging (`$LOG`, `$LOG_FAO`, `$TRACE`, `$DUMPHEX`), OpenVMS-style message catalogues (`$PUTMSG_FAO`), ASCIC counted strings, hex/UUID conversion, base64, CRC-32, command-line **and** config-file option parsing, spinlock-protected queues, wildcard matching (`*` a run, `%`/`?` one octet); since 1.10.0 an opt-in log ring (`__util$logring_init`, `__util$logdrain`, `__util$logflush`: no `write()` in the caller, a full ring drops and counts the low-severity records) and counted, reported failed log writes. |
 | `avproto` | `__tlv$` | A compact binary Tag-Length-Value protocol: a fixed header plus TLV records, all in network byte order. |
 | `cli_routines` | `__cli$` | A DCL-style command-line parser: `verb [p1..p8] [/qualifier[=value]]`, with per-value type validation. |
 | `starlet` | `__util$` | Portable analogues of OpenVMS system services: the FAO formatter (`__util$faol`, driving the `$FAO`/`$PUTMSG_FAO`/`$LOG_FAO` macros) with numeric, string, time and address directives (MAC, IPv4, RFC 5952 IPv6, UUID), binary-time routines (`__util$bintim`/`asctim`/`add_times`/`sub_times`), and since 1.9.0 its parsing counterpart, the strict scanner `$SCAN_FAO` (`scanfao.c`: the same directives read a text, with exact widths, `{lo,hi}` range limits, the column of the first error, an optional compiled form; 1.9.1 adds the skip prefix `!-`, the word end `!.` and the compiled program in the caller's storage, `$SCAN_PROG`) - a replacement for `sscanf`/`atoi`/`strtoul`. |
@@ -92,6 +92,11 @@ straight into a build pipeline):
   a bare `help` token stays an ordinary verb or parameter value.
 - **`test_log_overflow`** — the logging routines truncate oversized records in
   bounds and never write past their buffers.
+- **`test_logring`** — the opt-in log ring (1.10.0): records formatted at the call and
+  written by `__util$logdrain()`/`__util$logflush()`, a full ring and the `LOGLOST` record,
+  `LOGWRERR` after failed writes, synchronous `ERROR` records, the crash dump (`LOGCRASH`),
+  the cut marks, threads and `fork()`. `test_logring_tsan`
+  runs the same under ThreadSanitizer.
 - **`test_setlogfd`** — `__util$setlogfd()` points the log at a given descriptor
   without opening a file or seizing the standard streams.
 - **`test_putmsg_fao`** — the `$PUTMSG_FAO` catalogue path: FAO-formatted records,

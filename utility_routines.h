@@ -117,6 +117,11 @@
 **				and __util$unlockspin() and __QUEUE by _WIN32: a build without WIN32 defined (clang-cl without
 **				/DWIN32; MSVC did not compile that branch; MinGW-w64's <windows.h> defines it) took the GNU exchange on an SRWLOCK and
 **				released it by ReleaseSRWLockExclusive() (TheWorks 49-61).
+**	 7-DEC-2026	RRL	1.10.0 (TheWorks 50-3): the log ring - __util$logring_init(), __util$logring_end(), __util$logdrain(),
+**				__util$logflush(), __util$logfd(), __util$logstat(), UTIL$LOGSTAT, UTIL$M_LOGRING_SEQ/USEC; the condition
+**				values UTIL$_LOGLOST, UTIL$_LOGWRERR, UTIL$_LOGTMO, UTIL$_LOGACTIVE, UTIL$_LOGNOTSUP of the facility UTILS.
+**	 8-DEC-2026	RRL	1.10.0 (cont.): the crash dump - __util$logcrash(), __util$logring_thread(), UTIL$_LOGOFF,
+**				UTIL$_LOGCRASH, UTIL$_LOGCLOSED; UTIL$LOGSTAT ringfail/ringfailoctets, internal, closed, dumped/dumpoctets.
 **
 */
 
@@ -585,6 +590,101 @@ unsigned	__util$logd_fao	(const char *a_fac, unsigned a_sev, const char *a_ctl, 
 unsigned	__util$log2buf	(void *out, int outsz, int * outlen, const char *fac, unsigned severity, const char *fmt, ...);
 unsigned	__util$syslog	(int fac, int sev, const char *tag, const char *msg, int  msglen);
 unsigned	__util$out	(char *fmt, ...);
+
+
+/*
+**  The log ring (TheWorks 50-3, StarLet 1.10.0): the output of the log records off the hot path of a program with an event
+**  loop.  Opt-in: a program which does not call __util$logring_init() logs exactly as before - one write() per record.
+**
+**  With the ring on, $LOG/$LOG_FAO/$PUTMSG/$PUTMSG_FAO/$TRACE/$DUMPHEX/__util$out() format the record - the prefix
+**  "DD-MM-YYYY HH:MM:SS.mmm <tid> " of the time of the call (CLOCK_REALTIME, the event time) and the text - at the call into
+**  an in-process ring (no write(); a wait for its lock, when another thread holds it, is a futex call).  A fatal signal
+**  (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT) with the default action writes the ring out (async-signal-safe) and
+**  %UTILS-F-LOGCRASH, then the default action; a signal with a handler of the program goes to it with no dump - it may call
+**  __util$logcrash().  After a dump the ring is closed: the log is synchronous.  STARLET_LOGRING=OFF in the environment
+**  keeps the log synchronous (__util$logring_init() returns UTIL$_LOGOFF).  Every record has a 64-bit sequence number.
+**  The loop of the program writes the ring out: __util$logfd() tells it the descriptor and whether anything waits (then it
+**  asks POLLOUT), __util$logdrain() writes what can go out without blocking (on every turn of the loop), __util$logflush()
+**  writes all out with a time limit (before the program writes to the same descriptor past these routines, at the exit).
+**
+**  ERROR and FATAL records are synchronous: everything before them goes out first, then they (up to the wait limit, the exit
+**  limit for FATAL; after a wait which ran out, the next ones do not wait until the reader takes something).  The ring is
+**  full: any other record is not accepted and is counted.  When there is room again, a loss record goes to the log at the gap:
+**	%UTILS-W-LOGLOST, <n> record(s) (<o> octets) not accepted, the log ring was full: seq <first>..<last>,
+**	<time>..<time>: <FAC-MNEMONIC count>, ... (the 8 most frequent), others <n>
+**  It is never dropped: it waits for its room and goes in before any later record.  A FATAL record and the exit flush all
+**  out synchronously (the exit limit).  Records which could not be written (write() failed) are counted and summarised
+**  by a record %UTILS-W-LOGWRERR (with the ring off too) when a write succeeds again.
+**
+**  Threads: any thread may log; the records of all threads go into the ring under a lock, in the order of their sequence
+**  numbers.  The output is done by the thread which calls __util$logdrain()/__util$logflush() (one at a time) and by a
+**  synchronous ERROR/FATAL record.  Not from a signal handler of the program (a mutex: a deadlock); the crash handler of
+**  the library is the exception (no lock, async-signal-safe).  What no handler saves: SIGKILL, the OOM killer, an _exit()
+**  without a flush, a power loss - drain on every turn, flush before a risky step.  fork(): the child drops the records of the parent and
+**  logs synchronously.  STS$M_SYSLOG: the record goes through the ring, its syslog(3) copy is still sent at the call.
+**  Not on Windows: __util$logring_init() returns UTIL$_LOGNOTSUP there, the other routines are no-ops.
+*/
+#define	UTIL$M_LOGRING_SEQ	1		/* Print the sequence number after the thread id: "#<seq> "	*/
+#define	UTIL$M_LOGRING_USEC	2		/* Print microseconds instead of milliseconds			*/
+
+/*
+ * Condition values of the log output, facility UTILS (0x0001, __FAC$_UTILS__).  LOGLOST and LOGWRERR are the texts of the
+ * records the writer itself builds (not through $PUTMSG); the others are returned by the routines.
+ */
+#define	UTIL$_LOGLOST	($DEFFAC(0x0001) | $DEFMSG(1) | STS$K_WARN)	/* Records not accepted, the ring was full (a record)	*/
+#define	UTIL$_LOGWRERR	($DEFFAC(0x0001) | $DEFMSG(2) | STS$K_WARN)	/* Records not written, write() failed (a record)	*/
+#define	UTIL$_LOGTMO	($DEFFAC(0x0001) | $DEFMSG(3) | STS$K_WARN)	/* The time limit ran out, records are still waiting	*/
+#define	UTIL$_LOGACTIVE	($DEFFAC(0x0001) | $DEFMSG(4) | STS$K_ERROR)	/* __util$logring_init(): the ring is on already	*/
+#define	UTIL$_LOGNOTSUP	($DEFFAC(0x0001) | $DEFMSG(5) | STS$K_ERROR)	/* No log ring on this platform (Windows)		*/
+/* __util$logring_init(): STARLET_LOGRING=OFF, the log stays synchronous (a success)	*/
+#define	UTIL$_LOGOFF	($DEFFAC(0x0001) | $DEFMSG(6) | STS$K_INFO)
+#define	UTIL$_LOGCRASH	($DEFFAC(0x0001) | $DEFMSG(7) | STS$K_FATAL)	/* The line the crash handler writes after the dump (a record)	*/
+#define	UTIL$_LOGCLOSED	($DEFFAC(0x0001) | $DEFMSG(8) | STS$K_WARN)	/* A crash dump closed the ring: the log is synchronous for good	*/
+
+/* The counters of the ring are zeroed by __util$logring_init(); with no output under way, exactly
+** accepted = written + ringfail + pending, and lost is counted apart.  wrfail* are of the whole process (ring off too). */
+typedef struct util_logstat_t {
+	uint64_t	seq;			/* The next sequence number - of the process, across rings; the records accepted
+						** and lost, the summaries and the LOGCRASH line each take one	*/
+	uint64_t	accepted;		/* Records put into the ring, the loss and the failure summaries included	*/
+	uint64_t	written;		/* Records written out in full					*/
+	uint64_t	wroctets;		/* Octets written						*/
+	uint64_t	lost;			/* Records not accepted, the ring was full			*/
+	uint64_t	lostoctets;		/* ... their octets, without the prefix				*/
+	uint64_t	lossrecs;		/* Loss records put into the ring				*/
+	uint64_t	losspend;		/* Records lost and not reported yet (the loss record waits)	*/
+	uint64_t	waits;			/* ERROR/FATAL records which waited for room			*/
+	uint64_t	waitfails;		/* ... of them, the wait ran out of time			*/
+	uint64_t	waitmaxns;		/* The longest wait, ns						*/
+	uint64_t	wrfail;			/* Records not written: write() failed (with the ring off too)	*/
+	uint64_t	wrfailoctets;		/* ... their octets not written					*/
+	uint64_t	wrfailpend;		/* ... of them, not reported yet (the summary waits)		*/
+	uint64_t	wrsums;			/* Write-failure summary records written			*/
+	uint64_t	ringfail;		/* Records of this ring not written: write() failed, or left when the ring was
+						** switched off (__util$logring_end(), the exit handler) - also counted in wrfail	*/
+	uint64_t	ringfailoctets;		/* ... their octets not written					*/
+	uint64_t	eagain;			/* Writes which would have blocked				*/
+	uint64_t	partial;		/* Partial writes (resumed later)				*/
+	uint64_t	internal;		/* Inconsistencies found and corrected (should stay 0): a count clamped	*/
+	uint64_t	dumped;			/* Records the crash dump wrote						*/
+	uint64_t	dumpoctets;		/* ... their octets							*/
+	uint64_t	size;			/* The ring size, octets					*/
+	uint64_t	used;			/* Octets in the ring now					*/
+	uint64_t	hiwat;			/* The most octets in the ring so far				*/
+	uint64_t	pending;		/* Records not written yet: the ring and the output buffer	*/
+	unsigned	active;			/* 1 - the ring is on						*/
+	unsigned	closed;			/* 1 - a crash dump closed the ring: the counters are frozen		*/
+	unsigned	flags;			/* UTIL$M_LOGRING_*						*/
+} UTIL$LOGSTAT;
+
+unsigned	__util$logring_init	(size_t a_size, unsigned a_flags, unsigned a_exitms, unsigned a_waitms);
+unsigned	__util$logring_end	(unsigned a_ms);
+unsigned	__util$logdrain		(unsigned *a_pending);
+unsigned	__util$logflush		(unsigned a_ms);
+unsigned	__util$logfd		(int *a_fd, unsigned *a_pending);
+unsigned	__util$logstat		(UTIL$LOGSTAT *a_st);
+unsigned	__util$logcrash		(int a_sig);		/* The crash dump, for a fatal-signal handler of the program	*/
+unsigned	__util$logring_thread	(void);			/* An alternate stack for the crash dump in the calling thread	*/
 
 
 /*
