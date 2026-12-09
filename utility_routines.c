@@ -1,6 +1,6 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-35"
-#define	__REV__		"1.35.0"
+#define	__IDENT__	"V.01-35ECO01"
+#define	__REV__		"1.35.1"
 
 
 /*
@@ -209,6 +209,9 @@
 **				dump counts the rest past the table once.
 **	 9-DEC-2026	RRL	V.01-35 (cont., the tenth review): logring_end checks a failed write also when another ender
 **				switched the ring off meanwhile; the dump's rest past the table is not counted when stgw > stgn.
+**	 9-DEC-2026	RRL	V.01-35ECO01: SIGTRAP is a fatal signal of the dump too (__builtin_trap() on aarch64 raises it,
+**				and its default action is a core dump like the others); after the dump a SIGTRAP is always raised
+**				again - an x86 int3 has moved past the instruction, a return would let the program go on (critic 11).
 */
 
 
@@ -2867,7 +2870,8 @@ const char	*l_p;
 
 /*
  * The crash dump (the owner's decisions of 07 and 08-DEC-2026).  Only on a truly fatal path: the action the program had for
- * the signal is the default one (or SIG_IGN, for a real fault), or the signal is SIGABRT without a handler of the program.
+ * the signal is the default one (or SIG_IGN, for a real fault or trap), or the signal is SIGABRT without a handler of the program.
+ * SIGTRAP is raised again after the dump: on x86 int3 has moved past the instruction, a return would go on running.
  * The records still in the ring are written to the log, then the line %UTILS-F-LOGCRASH, then the default action: the core
  * dump and the exit status are those without the ring.  A signal with a handler of the program goes plainly to that
  * handler, with no dump: a program with its own fatal-signal handler calls __util$logcrash() in it (before _exit() or
@@ -2883,7 +2887,7 @@ const char	*l_p;
  * get one, unless they had one already.
  */
 #define	UTIL$K_CRASHSTK		(64 * 1024)
-#define	UTIL$K_CRASHNSIG	5
+#define	UTIL$K_CRASHNSIG	6
 #define	UTIL$K_CRASHWAITMS	200
 
 #ifndef	MSG_NOSIGNAL
@@ -2897,7 +2901,7 @@ enum	{
 	UTIL$K_CR_ENDING			/* __util$logring_end() takes the ring down: no dump		*/
 };
 
-static const int	s_crash$sigs [UTIL$K_CRASHNSIG] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
+static const int	s_crash$sigs [UTIL$K_CRASHNSIG] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT };
 static struct sigaction	s_crash$old [UTIL$K_CRASHNSIG];		/* The actions the program had before (set by the install only)	*/
 static uintptr_t	s_crash$tkey;				/* Atomic: the thread which dumps		*/
 static uintptr_t	s_crash$inittkey;			/* The thread which installed the handlers	*/
@@ -3354,7 +3358,7 @@ int64_t		l_wend;
 **++
 **  FUNCTIONAL DESCRIPTION:
 **
-**	The fatal-signal handler of the log ring (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT):
+**	The fatal-signal handler of the log ring (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT):
 **	- a handler of the program for the signal: called plainly, with the original siginfo and context (SA_RESETHAND honoured),
 **	  no dump - the program decides; it may call __util$logcrash();
 **	- SIG_IGN and not a real fault (kill(), raise()): nothing, as before;
@@ -3374,8 +3378,15 @@ static	void	s_crash$handler (
 		void		*a_uc
 		)
 {
-int		l_idx, l_errno = errno, l_fault = (SIGABRT != a_sig) && a_si && (a_si->si_code > 0);
+int		l_idx, l_errno = errno, l_kern, l_fault;
 struct sigaction l_act;
+
+	/* l_kern: sent by the kernel for the instruction (si_code > 0): an ignored one still kills.  l_fault: the instruction
+	** runs again on return and faults again under SIG_DFL - but a SIGTRAP (int3 on x86) has already moved past it, so it is
+	** raised once more instead
+	*/
+	l_kern = (SIGABRT != a_sig) && a_si && (a_si->si_code > 0);
+	l_fault = l_kern && (SIGTRAP != a_sig);
 
 	for ( l_idx = 0; (l_idx < UTIL$K_CRASHNSIG) && (s_crash$sigs[l_idx] != a_sig); l_idx++ )
 		;
@@ -3397,7 +3408,7 @@ struct sigaction l_act;
 		return;
 		}
 
-	if ( (l_idx < UTIL$K_CRASHNSIG) && !(l_act.sa_flags & SA_SIGINFO) && (SIG_IGN == l_act.sa_handler) && !l_fault )
+	if ( (l_idx < UTIL$K_CRASHNSIG) && !(l_act.sa_flags & SA_SIGINFO) && (SIG_IGN == l_act.sa_handler) && !l_kern )
 		return;
 
 	__util$logcrash (a_sig);

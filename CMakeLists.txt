@@ -337,13 +337,17 @@
 #					supported (the test of it removed); flush with failed writes (LOGWRERR); the read end of a
 #					pipe as the log descriptor; tests/test_logring_dgfail.c added to git.
 #		 9-DEC-2026	RRL	1.10.0 (cont.): the ninth review - the names in LOGLOST only cut (no CRC, no '~').
+#		 9-DEC-2026	RRL	1.10.1: tests/test_logring.c on aarch64 - no trap on a division by zero, __builtin_trap()
+#				is SIGTRAP; the siglongjmp case skipped under TSan there (it keeps the signal context).
+#				utility_routines.c V.01-35ECO01: SIGTRAP handled by the crash dump as well; the slow-consumer test
+#				sums every LOGLOST line (more than one loss episode under TSan on a slow machine).
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.10.0 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.10.1 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.

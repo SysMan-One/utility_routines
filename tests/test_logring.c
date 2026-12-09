@@ -94,6 +94,25 @@ static	volatile int * volatile	s_badp = (volatile int *) 8;	/* A fault, through 
 #define	LRT$K_SANITIZED	0
 #endif
 
+#if	defined(__SANITIZE_THREAD__)
+#define	LRT$K_TSAN	1
+#else
+#define	LRT$K_TSAN	0
+#endif
+
+/* An integer division by zero traps only on x86 (aarch64 gives 0); __builtin_trap() is SIGILL on x86, SIGTRAP on aarch64 */
+#if	defined(__x86_64__) || defined(__i386__)
+#define	LRT$K_X86	1
+#else
+#define	LRT$K_X86	0
+#endif
+
+#if	LRT$K_X86
+#define	LRT$K_TRAPSIG	SIGILL
+#else
+#define	LRT$K_TRAPSIG	SIGTRAP
+#endif
+
 /* The child died of <a_sig> (the fault tests which a sanitizer would take run only in builds without one) */
 static	int	s_diedof (int a_st, int a_sig)
 {
@@ -802,8 +821,8 @@ int	l_ok;
 	s_rdstop(&l_r);
 	close(l_pp[0]);
 
-	if ( (l_lp = strstr(l_r.b.p, "%UTILS-W-LOGLOST, ")) )
-		l_cnt = strtoll(l_lp + 18, NULL, 10);
+	for ( l_lp = l_r.b.p; (l_lp = strstr(l_lp, "%UTILS-W-LOGLOST, ")); l_lp += 18 )
+		l_cnt += strtoll(l_lp + 18, NULL, 10);		/* Every loss episode, a slow machine may have several	*/
 	CHECK( (s_seqcheck(&l_r.b, -1, &l_ok) - (long long) l_st.lossrecs + l_cnt == l_n) && l_ok, "written + lost = logged, no gaps (lost %lld)", l_cnt);
 	free(l_r.b.p);
 }
@@ -2043,12 +2062,16 @@ static	void	s_c_raise (int a_how)
 		case 5:	*s_badp = 1;	break;			/* Real faults	*/
 		case 6:	{ volatile int l_z = 0; l_z = 10 / l_z; (void) l_z; break; }
 		case 7:	__builtin_trap();
+		case 8:	raise(SIGTRAP);	break;
+#if	LRT$K_X86
+		case 9:	__asm__ volatile ("int3");	break;	/* A trap: the instruction is passed, a return would go on	*/
+#endif
 		}
 }
 
 static	void	s_dflmatrix (void)
 {
-static const int l_sig [] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSEGV, SIGFPE, SIGILL };
+static const int l_sig [] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSEGV, SIGFPE, LRT$K_TRAPSIG, SIGTRAP, SIGTRAP };
 char	l_path [64];
 int	l_fd, l_st1, l_st2, l_how;
 int64_t	l_ms;
@@ -2056,10 +2079,12 @@ BUF	l_b;
 
 	printf("-- the default action: dump and LOGCRASH, the exit status as without the ring\n");
 
-	for ( l_how = 0; l_how < 8; l_how++ )
+	for ( l_how = 0; l_how < 10; l_how++ )
 		{
 		if ( LRT$K_SANITIZED && (4 != l_how) )
 			continue;				/* A sanitizer handles these itself	*/
+		if ( ((6 == l_how) || (9 == l_how)) && !LRT$K_X86 )
+			continue;				/* No trap on a division by zero, no int3 here	*/
 
 		l_fd = s_tmpfile(l_path);
 		setenv("STARLET_LOGRING", "OFF", 1);
@@ -2482,7 +2507,9 @@ int	main (void)
 	s_envoff();
 	s_crash();
 	s_crash3();
-	s_recover();
+	if ( LRT$K_TSAN && !LRT$K_X86 )			/* TSan on aarch64 keeps the signal context after siglongjmp	*/
+		printf("-- a handler of the program which deals with the signal: skipped (TSan, not x86)\n");
+	else	s_recover();
 	s_abrtgo();
 	s_dflmatrix();
 	s_endrace();

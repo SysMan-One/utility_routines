@@ -122,6 +122,7 @@
 **				values UTIL$_LOGLOST, UTIL$_LOGWRERR, UTIL$_LOGTMO, UTIL$_LOGACTIVE, UTIL$_LOGNOTSUP of the facility UTILS.
 **	 8-DEC-2026	RRL	1.10.0 (cont.): the crash dump - __util$logcrash(), __util$logring_thread(), UTIL$_LOGOFF,
 **				UTIL$_LOGCRASH, UTIL$_LOGCLOSED; UTIL$LOGSTAT ringfail/ringfailoctets, internal, closed, dumped/dumpoctets.
+**	 9-DEC-2026	RRL	1.10.1: SIGTRAP is a fatal signal of the crash dump too.
 **
 */
 
@@ -599,7 +600,7 @@ unsigned	__util$out	(char *fmt, ...);
 **  With the ring on, $LOG/$LOG_FAO/$PUTMSG/$PUTMSG_FAO/$TRACE/$DUMPHEX/__util$out() format the record - the prefix
 **  "DD-MM-YYYY HH:MM:SS.mmm <tid> " of the time of the call (CLOCK_REALTIME, the event time) and the text - at the call into
 **  an in-process ring (no write(); a wait for its lock, when another thread holds it, is a futex call).  A fatal signal
-**  (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT) with the default action writes the ring out (async-signal-safe) and
+**  (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT) with the default action writes the ring out (async-signal-safe) and
 **  %UTILS-F-LOGCRASH, then the default action; a signal with a handler of the program goes to it with no dump - it may call
 **  __util$logcrash().  After a dump the ring is closed: the log is synchronous.  STARLET_LOGRING=OFF in the environment
 **  keeps the log synchronous (__util$logring_init() returns UTIL$_LOGOFF).  Every record has a 64-bit sequence number.

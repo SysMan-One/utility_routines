@@ -84,7 +84,7 @@ clock.
   call returns, the lines before the error and the error line are in the log. `WARNING`, `INFO` and `SUCCESS` stay in
   the ring. This replaces the earlier rule that `ERROR` and `FATAL` records wait for room in the ring.
 - **The crash dump.** `__util$logring_init()` installs handlers for `SIGSEGV`, `SIGBUS`, `SIGILL`,
-  `SIGFPE` and `SIGABRT`. The dump happens only on a truly fatal path: the action of the program for
+  `SIGFPE`, `SIGTRAP` and `SIGABRT`. The dump happens only on a truly fatal path: the action of the program for
   the signal is the default one (or `SIG_IGN` for a real fault from the kernel), or the signal is
   `SIGABRT` and the program has no handler for it. Then the records still in the ring are written to
   the log, then the line `%UTILS-F-LOGCRASH`, then the default action: the core dump and the exit
@@ -2073,7 +2073,7 @@ not block, except on a system without `/proc` (not Linux), where a write to a te
 the failed-write counts of the parent, so it does not repeat the parent's `%UTILS-W-LOGWRERR`.
 
 **The crash dump.** `__util$logring_init()` installs handlers for `SIGSEGV`, `SIGBUS`, `SIGILL`,
-`SIGFPE` and `SIGABRT` (`sigaction()` with `SA_SIGINFO|SA_ONSTACK`; all signals are blocked while
+`SIGFPE`, `SIGTRAP` and `SIGABRT` (`sigaction()` with `SA_SIGINFO|SA_ONSTACK`; all signals are blocked while
 the handler runs). The handler runs on an alternate stack of 64 KiB. `__util$logring_init()` sets
 this stack for the calling thread, but only if that thread has none: a stack of the program or of a
 sanitizer stays, and the handler runs on it. Any other thread can get such a stack with
