@@ -3,10 +3,10 @@
 ## Programmer's Guide
 
     Order Number:       STARLET-PG-0171
-    Software Version:   STARLET Version 1.10.0
+    Software Version:   STARLET Version 1.10.2
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Programmer's Guide of Version 1.7.1.
-    Date:               7-DEC-2026
+    Date:               17-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -2231,8 +2231,9 @@ and returns what it returns. An action routine has the signature `int (CLI_CTX *
 * **`/NOname` is understood** for qualifiers declared `CLI$M_NEGATABLE`. A negated qualifier has no
   value.
 * **Lists:** `/tag=(a,b,c)` or `/tag=a,b,c`, for `CLI$M_LIST`.
-* **A path is a value, but only where a path is wanted.** A token that names a defined qualifier stops
-  the positional scan and is left to the qualifiers. A token that begins with `/` and names none is
+* **A path is a value, but only where a path is wanted.** A token that names a defined qualifier, also
+  in its negated form `/NOname` (since 1.10.2), stops the positional scan and is left to the qualifiers. So
+  `/notes` is `/NOTEST` when a negatable `TEST` exists; write such a path `./notes` or `//notes`. A token that begins with `/` and names none is
   taken as the value of a pending parameter only if that parameter is `CLI$K_FILE` or `CLI$K_DEVICE`
   (`/etc/passwd` for `source`); for any other parameter, or when all the slots are full, it is an
   `Unrecognized qualifier` error. An unknown `--name` is always an error: `copy a.dat --bogus` fails,
@@ -2776,6 +2777,7 @@ rule on messages and may print as they like.
 | `cli_help` | The built-in help detector: `/HELP`, `-h`, `--help` yes, a bare `help` no; `*clictx` zeroed on early failure |
 | `cli_nested` | `SHOW STATISTICS`: a sub-verb is looked up in its parent's list |
 | `cli_filepath` | `/etc/passwd` stays a value while a real qualifier still parses; a bare surplus token is reported |
+| `cli_negated` | Since 1.10.2: `/NOname` and `--noname` in the place of an optional parameter (first, in the middle, at the end), before a `CLI$K_FILE` and a `CLI$K_DEVICE` parameter (`/notes` with `/[NO]TEST` is the negated qualifier; `/notes/a.txt`, `./notes`, `//notes` stay paths), with value qualifiers and "last wins"; `/NODE` against a negated `/DE...`; a non-negatable qualifier with `/NO`, an ambiguous one and required parameters refused |
 | `tlv` | A full PDU round trip: header, word, longword, quadword, blocks, lookup, a missing tag |
 | `log_overflow` | An oversized record is truncated in bounds and its newline or zero lands inside the buffer; run under ASan |
 | `setlogfd` | The log goes to a given descriptor without seizing the standard streams; a negative descriptor is refused |
@@ -2791,7 +2793,7 @@ rule on messages and may print as they like.
 | `fao_edge` | A control string cut short in every directive, in exact-size heap blocks under ASan; a year above 9999; a field over 512 octets; a short parameter list; the `FAO$K_*` codes; zero and delta times; `starlet.h` as the first include |
 | `tlv_hostile` | Overrun attempts of `__tlv$put` for every type, truncated and lying records and wrong wire lengths for `get` and `lookup`, a short UUID, a 300-octet dump, a signature over eight octets, the header length against the records |
 | `cli_rules` | `SET`/`SETUP`, synonyms, surplus words, help of a sub-verb, the stored keyword and `__cli$get_keyword` (also an empty value), unknown qualifiers, the silent probe, `/q value`, date and number checks |
-| `cli_features_nomem` ... `cli_rules_nomem` | Since 1.9.2, Linux: each of the five CLI tests built again with `tests/cli_nomem.c` and `tests/nomem.c`; every `__cli$parse` of the test is done once more for each allocation it makes, with that allocation failing (alone, and with all later ones): the parse must fail and leave no context, or give the same context as without the failure; under ASan no leak |
+| `cli_features_nomem` ... `cli_negated_nomem` | Since 1.9.2, Linux: each of the CLI tests (six since 1.10.2) built again with `tests/cli_nomem.c` and `tests/nomem.c`; every `__cli$parse` of the test is done once more for each allocation it makes, with that allocation failing (alone, and with all later ones): the parse must fail and leave no context, or give the same context as without the failure; under ASan no leak |
 | `queue` | The empty-queue rule, the status codes, `remqent` of a stranger, the moves of the first, last and a middle entry, and a random walk of every routine against a plain array |
 | `queue_mt` | Since 1.9.2, POSIX threads: four threads take a counter and a pair of words under `$LOCK_LONG` (the counter exact, the pair never unequal), then move 64 entries between two queues with `$INSQHEAD`, `$INSQTAIL`, `$REMQHEAD`, `$REMQTAIL`, `$REMQENT`, `$MOVQHEAD` and `$MOVQTAIL` while one more thread reads `$QUECOUNT`; at the end each entry is on one queue once, the chains and the counts agree, and the visits written into the entries match the removals. Since 1.9.3 two more parts: (3) `$LOCK_LONG` on a lock that stays taken returns `STS$K_ERROR` and leaves the lock word as it was (not under ThreadSanitizer, too slow there; `alarm(300)` ends a hang); (4) all four threads insert one and the same free entry at once, two into one queue and two into another, 20000 rounds: the entry must end on one queue, once, and the two threads of the other queue get `UTIL$S_INQUE`; (5) one thread takes an entry off the middle of one queue with `$REMQENT` while the three others insert it into another (retrying while it is still on the first), 20000 rounds: it ends on the second queue, once, both chains consistent |
 | `queue_mt_tsan` | Since 1.9.2, where a program built with `-fsanitize=thread` runs (and the build is not sanitized already): `queue_mt` under ThreadSanitizer, any report fails it (part 3 is left out under it) |

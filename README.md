@@ -103,6 +103,9 @@ straight into a build pipeline):
   severity-independent lookup, and the facility name stamped into each record.
 - **`test_cli_nested`** / **`test_cli_filepath`** — `SHOW STATISTICS`-style sub-verbs;
   `/`-paths staying parameter values while `/qualifiers` keep parsing.
+- **`test_cli_negated`** — a negated `/NOname` in the place of an optional
+  parameter is a qualifier (1.10.2), `/NODE` stays `NODE`, a non-negatable
+  `/NOname` is refused.
 - **`test_fao_addr`** — the `!%M`/`!%I`/`!%6`/`!%U` address directives, RFC 5952
   corner cases, byte parity with `inet_ntop`.
 - **`test_log_prefix`** — the cached log-record prefix stays byte-identical to the

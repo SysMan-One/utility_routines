@@ -3,10 +3,10 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.10.0
+    Software Version:   STARLET Version 1.10.2
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
-    Date:               7-DEC-2026
+    Date:               17-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -50,6 +50,20 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.10.2
+
+Version 1.10.2 corrects the parse of a negated qualifier in the place of a parameter (TheWorks 50-23). The scan of
+the parameters stopped at a word that named a qualifier by its own name only. So a `/NO<name>` (or `--no<name>`)
+written where an optional parameter could stand - `SET LLDP /NOSYSTEM_NAME`, `SET LLDP eth0 /NOMTU` with a second
+parameter - failed with `Unrecognized qualifier`, and before a parameter of the type `CLI$K_FILE` or `CLI$K_DEVICE`
+it became the value of that parameter (`EDIT /NOCSV` took `/NOCSV` for a path). The scan now matches the word by
+rule 8 of Section 4.4, the negated form included. A non-negatable qualifier given with `/NO` is still refused, and
+`/NODE` is the qualifier `NODE`, not a negated `/DE...`. One case changes for a parameter of the type `CLI$K_FILE` or
+`CLI$K_DEVICE`: a path of one component at the root whose name is `NO` and the beginning of a negatable qualifier's
+name - `/notes` when `/[NO]TEST` exists - is now that qualifier, negated, and not the path. A path with a further `/`
+(`/notes/a.txt`) is not affected; write such a path as `./notes` or `//notes`. A program that went round the error
+(by taking the `/NO...` words out of the line) can drop that.
 
 ## Changes in Version 1.10.0
 
@@ -7254,7 +7268,10 @@ compared with the verbs. `ASC$K_SZ` (255) is the size of the container of a valu
    rule 3. Otherwise the following words are bound to the parameters in the order of the table.
 6. A parameter takes the next word, with these exceptions: the scan of the parameters stops at a
    word that is a qualifier of the verb (`/name` or `--name`, whether or not it is shortened, even
-   if ambiguous). So an optional parameter can be omitted in favour of a qualifier. A word that
+   if ambiguous), matched by rule 8, so the negated form `/NOname` of a `CLI$M_NEGATABLE` qualifier
+   too (since 1.10.2). So an optional parameter can be omitted in favour of a qualifier. For a
+   `CLI$K_FILE` or `CLI$K_DEVICE` parameter this means that a one-component root path such as
+   `/notes` is the negated qualifier `/NOTEST` if a negatable `TEST` exists; write it `./notes` or `//notes`. A word that
    begins with `--` and is none of the qualifiers of the verb is an error (`Unrecognized
    qualifier`), always. So is a word that begins with `/` and matches no qualifier - unless the
    parameter waiting for a value is of the type `CLI$K_FILE` or `CLI$K_DEVICE`: then the word is a

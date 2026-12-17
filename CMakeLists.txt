@@ -341,13 +341,17 @@
 #				is SIGTRAP; the siglongjmp case skipped under TSan there (it keeps the signal context).
 #				utility_routines.c V.01-35ECO01: SIGTRAP handled by the crash dump as well; the slow-consumer test
 #				sums every LOGLOST line (more than one loss episode under TSan on a slow machine).
+#		17-DEC-2026	RRL	VERSION -> 1.10.2 (TheWorks 50-23). cli_routines.c X.00-17ECO06: a negated qualifier
+#					(/NO<name>, --no<name>) in the place of an optional parameter is a qualifier - it was
+#					"Unrecognized qualifier" ("SET LLDP /NOSYSTEM_NAME"), or the value of a FILE/DEVICE parameter.
+#					tests/test_cli_negated.c (and its allocation sweep test_cli_negated_nomem).  The manuals en/ru.
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.10.1 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.10.2 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.
@@ -452,7 +456,7 @@ if (BUILD_TESTING)
 	enable_testing()
 
 	set (STARLET_TESTS status_convention cli_features tlv cli_help log_overflow setlogfd putmsg_fao cli_nested cli_filepath fao_addr pattern_match log_fao base64 crc32 lookup_key
-		fao_edge fao_macro tlv_hostile cli_rules queue strings params log_misc log_tls scan_fao readconfig)
+		fao_edge fao_macro tlv_hostile cli_rules queue strings params log_misc log_tls scan_fao readconfig cli_negated)
 	# logrotate: Windows passes it (Windows 11, 22-OCT-2026); Wine does not - its delete-pending name of a removed,
 	# still-open file differs from Windows, so a cross build that runs its tests under Wine leaves it out
 	if (NOT (WIN32 AND CMAKE_CROSSCOMPILING_EMULATOR MATCHES "wine"))
@@ -548,7 +552,7 @@ if (BUILD_TESTING)
 		# The allocator stand-in is called while a sanitizer runtime sets itself up, before its shadow memory
 		# exists: it must not be instrumented
 		set_source_files_properties (tests/nomem.c PROPERTIES COMPILE_FLAGS -fno-sanitize=all)
-		foreach (t cli_features cli_help cli_nested cli_filepath cli_rules)
+		foreach (t cli_features cli_help cli_nested cli_filepath cli_rules cli_negated)
 			add_executable (test_${t}_nomem tests/test_${t}.c $<TARGET_OBJECTS:clinomem>)
 			target_compile_options (test_${t}_nomem PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_nomem.h)
 			target_link_libraries (test_${t}_nomem starlet ${CMAKE_DL_LIBS})

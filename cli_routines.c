@@ -1,6 +1,6 @@
 #define	__MODULE__	"CLI_ROUTINES"
-#define	__IDENT__	"X.00-17ECO05"
-#define	__REV__		"0.17.5"
+#define	__IDENT__	"X.00-17ECO06"
+#define	__REV__		"0.17.6"
 
 /*
 **++
@@ -84,6 +84,12 @@
 **
 **	 4-DEC-2026	RRL	X.00-17ECO05 : StarLet 1.9.11 (TheWorks 49-89): every message goes through $LOG_FAO (the stat() refusal of CLI$K_FILE was a bare
 **				$LOG with %s/%d; names and keywords are shown with !AD, numbers with !SL, hex with !XQ).
+**
+**	17-DEC-2026	RRL	X.00-17ECO06 : StarLet 1.10.2 (TheWorks 50-23): __cli$parse_params() stopped the positional scan at a token
+**				naming a qualifier by its affirmative name only, so a /NO<name> (--no<name>) in the place of an optional
+**				parameter was "Unrecognized qualifier" ("SET LLDP /NOSYSTEM_NAME"), or the value of a FILE/DEVICE
+**				parameter ("EDIT /NOCSV" took "/NOCSV" for a path).  Both places match through the new s_cli$match_qual()
+**				(affirmative first, then NO<name> against the negatable ones). See tests/test_cli_negated.c.
 **
 **--
 */
@@ -812,6 +818,34 @@ int		nmatch = 0;
 	return	qsel;
 }
 
+/* S_CLI$MATCH_QUAL - match a qualifier word (no '/' or "--", no "=value") the DCL way: the affirmative name first,
+** then a "NO<name>" against the negatable qualifiers only (so /NODE stays NODE); *negated tells which, *ambig reports
+** an ambiguity; NULL if none.  The one rule for __cli$parse_params() and __cli$parse_quals().
+*/
+static	CLI_PQDESC *	s_cli$match_qual	(
+	CLI_VERB	*verb,
+	const char	*name,
+		int	len,
+		int	*negated,
+		int	*ambig
+			)
+{
+CLI_PQDESC	*qsel;
+
+	*negated = 0;
+
+	if ( (qsel = s_cli$find_qual (verb, name, len, 0, ambig)) || *ambig )
+		return	qsel;
+
+	if ( (len > 2) && !strncasecmp(name, "NO", 2) )
+		{
+		qsel = s_cli$find_qual (verb, name + 2, len - 2, CLI$M_NEGATABLE, ambig);
+		*negated = (qsel != NULL);
+		}
+
+	return	qsel;
+}
+
 static	int	__cli$parse_quals(
 	CLI_CTX	*	clictx,
 	CLI_VERB	*verb,
@@ -860,18 +894,7 @@ const char	*l_cval;
 			len = vptr - aptr;
 		else	len = strnlen(aptr, ASC$K_SZ);
 
-		/*
-		 *  Affirmative match first; if it fails and the token starts with
-		 *  'NO', retry the remainder against the negatable qualifiers only.
-		 */
-		negated = 0;
-		qsel = s_cli$find_qual (verb, aptr, len, 0, &ambig);
-
-		if ( !qsel && !ambig && (len > 2) && !strncasecmp(aptr, "NO", 2) )
-			{
-			qsel = s_cli$find_qual (verb, aptr + 2, len - 2, CLI$M_NEGATABLE, &ambig);
-			negated = (qsel != NULL);
-			}
+		qsel = s_cli$match_qual (verb, aptr, len, &negated, &ambig);
 
 		if ( ambig )
 			return	(clictx->opts & CLI$M_OPSIGNAL)
@@ -985,10 +1008,10 @@ const char	*l_cval;
 	for ( pi = 0, param = verb->params; param && (pi < argc) && param->pn; param++, pi++ )
 		{
 		/*
-		 * A token that names a defined qualifier is not taken for a parameter's
-		 * value: the positional scan stops and the token is left to
-		 * __cli$parse_quals(). So an optional parameter may be omitted in favour of
-		 * a qualifier - edit /csv - without the qualifier landing in the parameter.
+		 * A token that names a defined qualifier, affirmative or negated (/NOname), is
+		 * not taken for a parameter's value: the positional scan stops and the token is
+		 * left to __cli$parse_quals(). So an optional parameter may be omitted in favour
+		 * of a qualifier - edit /csv, edit /nocsv - without the qualifier landing in the parameter.
 		 * A '/'-token whose name is NOT a qualifier - a path such as /etc/passwd,
 		 * longer than any qualifier name and so never a prefix of one - is not
 		 * matched, and is taken as the parameter's value.
@@ -996,7 +1019,7 @@ const char	*l_cval;
 		if ( argv[pi] )
 			{
 			char	*l_qn = NULL;
-			int	l_amb = 0;
+			int	l_amb = 0, l_neg;
 
 			if ( argv[pi][0] == '/' )
 				l_qn = argv[pi] + 1;			/* /name			*/
@@ -1008,7 +1031,8 @@ const char	*l_cval;
 				char	*l_eq  = strchr(l_qn, '=');
 				int	l_qlen = l_eq ? (int) (l_eq - l_qn) : (int) strnlen(l_qn, ASC$K_SZ);
 
-				if ( s_cli$find_qual(verb, l_qn, l_qlen, 0, &l_amb) || l_amb )
+				/* A negated one too: /NOname in the place of an optional parameter (TheWorks 50-23) */
+				if ( s_cli$match_qual(verb, l_qn, l_qlen, &l_neg, &l_amb) || l_amb )
 					break;
 
 				/* "--name" which is none of the verb's qualifiers is always a mistyped qualifier. So is a
