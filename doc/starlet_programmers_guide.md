@@ -987,6 +987,8 @@ generator of the command parser uses it, so help goes where the log goes.
 
 ## 4.9 The Log Ring
 
+### 4.9.1 What It Is and Whether You Need It
+
 **The problem.** A record is one `write()`. If the reader of the log is slow or stuck - journald, a
 terminal, a pipe nobody empties - the `write()` waits. A daemon with one thread and an event loop then
 stops serving its clients, only because it wanted to say something in the log.
@@ -1006,29 +1008,25 @@ cost a system call, a futex.) A program that never calls `__util$logring_init()`
   Nothing to set up. Right for most programs, for tools, and while you debug.
 * **With the ring.** A record goes into memory at once and is written out later. **Your program**
   writes it out: the library has no thread of its own for that. There are two places to do it:
-  in the event loop the program already has (Example 1 below: a daemon on `poll()` or `epoll()`), or
+  in the event loop the program already has (Section 4.9.2, Example 1: a daemon on `poll()` or `epoll()`), or
   in a thread made only for this (Example 2: a program of worker threads with no such loop).
   An `ERROR` or `FATAL` record is still written at the call, together with everything logged before
-  it: the caller waits for that, but only for a limited time (see "`ERROR` and `FATAL` are
-  synchronous" below).
+  it: the caller waits for that, but only for a limited time (Section 4.9.4).
 
 **Do you need it?** Only if both hold: the log goes where it may stall (a pipe, a terminal,
 journald, a slow disk), and a stall of the program in `write()` is not acceptable - a daemon that
 serves clients from one event loop is the typical case. A command-line tool does not need it. The
 cost: the memory of the ring (1 MiB by default), lines that appear a little later, and records still
-in the ring are lost if the process is killed by `kill -9` (see the end of this section).
+in the ring are lost if the process is killed by `kill -9` (Section 4.9.3).
 
 The call is `__util$logring_init(size, flags, exitms, waitms)`; 0 means the default for each of them
-(see below and the Reference Manual). In the examples the FAO directives (`!UL`, `!UQ`, `!%S`) are
+(Section 4.9.4 and the Reference Manual). In the examples the FAO directives (`!UL`, `!UQ`, `!%S`) are
 those of Chapter 5.
 
 If nobody writes the ring out, the records wait there until the next `ERROR`, `FATAL` or the exit;
-when the ring is full, new records are not accepted (they are counted and reported, see below).
+when the ring is full, new records are not accepted (Section 4.9.4).
 
-The time in the prefix is the time of the call, not of the output. The prefix is made when the record
-is stored, so the ring holds the finished line and the write-out only copies it. Every record has a sequence number;
-with `UTIL$M_LOGRING_SEQ` it is printed as `#<seq>` after the thread number, and with
-`UTIL$M_LOGRING_USEC` the fraction has six digits. With flags 0 the format is exactly the old one.
+### 4.9.2 Writing the Ring Out: Two Examples
 
 **The loop.** Three routines belong to the loop. `__util$logfd()` gives the log descriptor and the
 number of records that wait; if it is not zero, add the descriptor to `poll()` with `POLLOUT`.
@@ -1126,7 +1124,7 @@ seq 1 100000 | ./ringloop | (sleep 1; cat)
 The program reads all its input while the reader sleeps: the records wait in the ring, not in
 `write()`. (About 1150 lines of some 80 octets fit easily into the 1 MiB of the ring; with a
 smaller ring and a reader stuck longer, the records that do not fit would be counted as lost, see
-"When the ring is full".) Without the ring the program stops instead as soon as the pipe is full,
+"When the ring is full" in Section 4.9.4.) Without the ring the program stops instead as soon as the pipe is full,
 until the reader wakes; try it:
 
 ```sh
@@ -1246,18 +1244,76 @@ What to note:
   fewer wake-ups.
 * Only one thread writes the ring out at a time. Another thread may call `__util$logdrain()` too: it
   returns at once while the writer is busy.
-* Each worker calls `__util$logring_thread()`, so that a stack overflow in it still dumps the ring (see
-  "A crash" below).
+* Each worker calls `__util$logring_thread()`, so that a stack overflow in it still dumps the ring (Section 4.9.5).
 * At the end `main()` stops the writer and calls `__util$logring_end()`: it writes out the rest, and the
   log is direct again (one `write()` per record). Without that call `exit()` would write the rest out.
 * `s_stop` is used by two threads, so it is read and set with atomic operations. The return values of
   `pthread_create()` are not checked only to keep the example short.
 
-The rest of this section is the detail: what an `ERROR` waits for, what happens when the ring is full,
-what blocks, and the crash dump. For a first program the two examples above and "The rule" at the
-end of the section are enough.
+### 4.9.3 Rules and Guarantees
 
-The size of the ring is a parameter (0 means 1 MiB; from 64 KiB to 2 GiB). `exitms` (0 means 2000) is
+**What the ring guarantees:**
+
+* **Order.** While the ring is on, the records of all threads of the process go into the ring under
+  one lock and come out in that order, the order of their sequence numbers.
+* **Whole lines.** The ring never cuts a record itself. A pipe, a FIFO or a terminal gets pieces of at most
+  `PIPE_BUF` octets, cut at a record end, so another writer of the same pipe never lands inside a
+  record (the exception: a record longer than `PIPE_BUF`, possible only where `PIPE_BUF` is small, 512
+  on macOS). A torn line is possible only after a failed write or a replaced descriptor
+  (Section 4.9.4).
+* **No wait for the reader** for `WARNING`, `INFO` and `SUCCESS`: the call waits at most for the lock
+  of the ring. When the ring is full, the record is not accepted; it is counted, and reported by
+  `%UTILS-W-LOGLOST` as soon as there is room again. (Records still in the ring are lost on
+  `kill -9`, see "What is lost" below.)
+* **`ERROR` and `FATAL` wait, but not forever**: until they and everything before them are written, at
+  most `waitms` (`exitms` for `FATAL`), the last two arguments of `__util$logring_init()`. After a wait that ran out, the next ones are handled like the
+  others until the reader takes something again (Section 4.9.4).
+
+**What the program must do:**
+
+* **Write the ring out:** `__util$logdrain()` on every turn of its loop, or a thread of its own
+  (Section 4.9.2).
+* **Flush before its own output.** If the program writes to the log descriptor in any other way (a
+  `printf()` to the standard output, for example), it calls `__util$logflush()` first, or the order of
+  the lines breaks. A `dup2()` over the log descriptor needs no call: the ring notices it at the next
+  write.
+* **End the ring before it closes a pipe.** With a pipe, a FIFO or a terminal as the log, the ring
+  holds the object open by a descriptor of its own. A program that wants the reader to see end of
+  file calls `__util$logring_end()` before it closes the log descriptor (`exit()` needs no call).
+* **Not log from its own signal handlers.** Without the ring, a record from a signal handler was one
+  `write()` and "worked". With the ring on, a record takes a mutex and can deadlock. Check a daemon for
+  logging in signal handlers before you turn the ring on. The only exceptions are the crash handler of
+  the library and `__util$logcrash()` (Section 4.9.5).
+
+**Threads and `fork()`.** Any thread may log. After a `fork()` the child drops the ring of the parent
+and logs synchronously. It also forgets the failed-write counts of the parent, so it does not repeat
+the parent's `%UTILS-W-LOGWRERR`. `STS$M_SYSLOG` still sends the `syslog(3)` copy at the call.
+
+**What is lost.** A fatal signal (`SIGSEGV` and the like) is saved by the crash dump (Section 4.9.5).
+Not saved: `SIGKILL` (`kill -9`), the OOM killer, `_exit()` or `exec` in foreign code without a
+flush, power loss and a kernel panic. To limit the loss there, call `__util$logdrain()` on every turn of
+the loop, and call `__util$logflush()` before a risky step.
+
+**For debugging.** Do not call `__util$logring_init()`, or set the environment variable
+`STARLET_LOGRING=OFF` (also `0` or `NO`). Then `__util$logring_init()` returns `UTIL$_LOGOFF` (a success
+value, `INFO`) and the log stays synchronous. The arguments are checked first: bad ones give
+`UTIL$S_INVARG` even when the variable is set.
+
+The ring is not available on Windows (`__util$logring_init()` returns `UTIL$_LOGNOTSUP`). The
+counters are in `__util$logstat()`, the test is `tests/test_logring.c`, and the Reference Manual,
+Section 2.2, has every routine.
+
+Sections 4.9.4 and 4.9.5 are the detail: how the ring works inside, and what happens on a crash. A
+first program needs only what is above.
+
+### 4.9.4 How It Works
+
+**The record.** The time in the prefix is the time of the call, not of the output. The prefix is made when the record
+is stored, so the ring holds the finished line and the write-out only copies it. Every record has a sequence number;
+with `UTIL$M_LOGRING_SEQ` it is printed as `#<seq>` after the thread number, and with
+`UTIL$M_LOGRING_USEC` the fraction has six digits. With flags 0 the format is exactly the old one.
+
+**The parameters.** `size` is the size of the ring (0 means 1 MiB; from 64 KiB to 2 GiB). `exitms` (0 means 2000) is
 how long the flush at exit and after a `FATAL` record may take. `waitms` (0 means 1000) is how long an
 `ERROR` record waits for the descriptor to take the data; a `FATAL` record waits up to `exitms`.
 
@@ -1281,14 +1337,8 @@ room again, one record goes into the log at the gap:
 It says how many records were lost, their sequence numbers and times, and the 8 most frequent kinds
 (then `others <n>`, so the counts always add up). A name longer than 63 octets is simply cut to
 that width; two long names with the same first 63 octets may then look the same in the list: one line, or two lines with equal text (the
-counts still add up). The record is never cut and never dropped. If you see it, the reader of the log is too slow: see
+counts still add up). The loss record is never cut and never dropped. If you see it, the reader of the log is too slow: see
 Appendix A of the Reference Manual.
-
-**Threads and `fork()`.** Any thread may log. Do not log from your own signal handler (it takes a mutex and can deadlock); the
-exceptions are the crash handler of the library and `__util$logcrash()`, see "A crash". After a `fork()` the
-child drops the ring of the parent and logs synchronously. It also forgets the failed-write counts of
-the parent, so it does not repeat the parent's `%UTILS-W-LOGWRERR`. `STS$M_SYSLOG` still sends the
-`syslog(3)` copy at the call.
 
 **What blocks.** An `ERROR` or `FATAL` record that waits for the descriptor (and `__util$logflush()`, and the flush at exit)
 does not hold the output lock while it waits. The lock is held only while writing what can go out
@@ -1324,12 +1374,20 @@ the others; it is built only after a write has succeeded. `__util$logring_end()`
 did not find room is tried once more without blocking; if it does not go out, it counts as one record
 not written (`ETIMEDOUT`), and the records it reports stay in `lost`.
 
+**Clocks.** Without the ring the prefix uses the coarse clock (`CLOCK_REALTIME_COARSE`, steps of a few
+milliseconds); with the ring, `CLOCK_REALTIME` at the call. The times inside `%UTILS-W-LOGWRERR` (the
+first and the last failure) come from the same clock as the prefixes of that mode. Records written right
+after `__util$logring_end()` (synchronous again) may show a time a few milliseconds earlier than the last
+records of the ring, because of the coarse clock.
+
+### 4.9.5 The Crash Dump
+
 **A crash.** `__util$logring_init()` installs handlers for `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGTRAP` and
 `SIGABRT` (`sigaction()` with `SA_SIGINFO|SA_ONSTACK`; all signals are blocked while the handler runs).
 The handler runs on an alternate stack of 64 KiB. `__util$logring_init()` sets it for the calling thread,
 but only if that thread has none: a stack of the program or of a sanitizer stays, and the handler runs on
-it. **Call `__util$logring_thread()` in each thread that may overflow its stack** (a daemon usually has
-few threads). It gives the calling thread an alternate stack the same way and frees it when the thread ends.
+it. **Call `__util$logring_thread()` in each thread that may overflow its stack** (deep recursion, large
+local arrays). It gives the calling thread an alternate stack the same way and frees it when the thread ends.
 It returns `STS$K_SUCCESS`, `STS$K_ERROR` (no memory, or `sigaltstack()` failed) or `UTIL$_LOGNOTSUP`
 (Windows). A thread without an alternate stack that overflows its stack gets no dump.
 
@@ -1410,43 +1468,18 @@ is never freed. Without a dump, `__util$logring_end()` puts back an action only 
 handler (a handler that the program set after `__util$logring_init()` stays), and the alternate stack only in
 the thread that installed it.
 
+**The crash handler and locks.** The crash handler of the library and `__util$logcrash()` take no
+lock and call only async-signal-safe functions (`write`, `send`, `poll`, `open`, `clock_gettime`,
+`sigaction`, `raise`). The crash handler reads the ring through an atomic commit index (a record is
+committed by an atomic store of the head after its text is written), and it runs once. (The output lock
+is a plain mutex with an owner hint: a signal handler that logs while our write-out is under it,
+because it interrupted that write-out, writes synchronously instead of waiting for itself. Do not rely
+on it: the rule of Section 4.9.3 stands.)
+
 `siglongjmp()` out of the library (out of a handler that interrupted a log call) is not supported: the output
 mutex would stay held, and `fork()`, `__util$logdrain()` and `__util$logring_end()` may then block. `exit()` from a signal handler that interrupted a log call is not supported either (`exit()` is not
 async-signal-safe, and its exit handler takes the same locks): leave such a handler by `_exit()`; for a fatal
 signal call `__util$logcrash()` before it.
-
-What cannot be saved: `SIGKILL` (`kill -9`), the OOM killer, `_exit()` or `exec` in foreign code without a
-flush, power loss and a kernel panic. To limit the loss there, call `__util$logdrain()` on every turn of
-the loop, and call `__util$logflush()` before a risky step.
-
-**For debugging.** Do not call `__util$logring_init()`, or set the environment variable
-`STARLET_LOGRING=OFF` (also `0` or `NO`). Then `__util$logring_init()` returns `UTIL$_LOGOFF` (a success
-value, `INFO`) and the log stays synchronous. The arguments are checked first: bad ones give
-`UTIL$S_INVARG` even when the variable is set.
-
-**Signal handlers.** Without the ring, logging from a signal handler was one `write()` and "worked".
-With the ring on, a record takes a mutex and can deadlock: do not log from your own signal handler. The
-exceptions are the crash handler of the library and `__util$logcrash()`. They take no lock and call only async-signal-safe
-functions (`write`, `send`, `poll`, `open`, `clock_gettime`, `sigaction`, `raise`). The crash handler reads the ring through an atomic
-commit index (a record is committed by an atomic store of the head after its text is written), and it runs
-once. Check a daemon for logging in signal handlers before you turn the ring on. (The output lock is a
-plain mutex with an owner hint: a handler that logs while our write-out is under it, because
-it interrupted that write-out, writes synchronously instead of waiting for itself. `siglongjmp()` out of
-the library is not supported, see above.)
-
-**Clocks.** Without the ring the prefix uses the coarse clock (`CLOCK_REALTIME_COARSE`, steps of a few
-milliseconds); with the ring, `CLOCK_REALTIME` at the call. The times inside `%UTILS-W-LOGWRERR` (the
-first and the last failure) come from the same clock as the prefixes of that mode. Records written right
-after `__util$logring_end()` (synchronous again) may show a time a few milliseconds earlier than the last
-records of the ring, because of the coarse clock.
-
-**The rule.** If the program writes to the log descriptor in any other way (a `printf()` to the
-standard output, for example), call `__util$logflush()` first, or the order of the lines breaks. A
-`dup2()` over the log descriptor is noticed by the ring at the next write; no new call is needed. With a pipe,
-a FIFO or a terminal as the log, the ring holds the object open by a descriptor of its own, so a program
-that wants the reader to see end of file calls `__util$logring_end()` before it closes the log
-descriptor (`exit()` needs no call). The counters are in `__util$logstat()`. The ring is not available on
-Windows. The test is `tests/test_logring.c`; the Reference Manual, Section 2.2, has every routine.
 
 ---
 
