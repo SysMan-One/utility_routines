@@ -993,49 +993,273 @@ stops serving its clients, only because it wanted to say something in the log.
 
 **The remedy** (1.10.0, opt-in). Call `__util$logring_init()` once at start-up. After that `$LOG`,
 `$LOG_FAO`, `$PUTMSG`, `$PUTMSG_FAO`, `$TRACE`, `$DUMPHEX` and `__util$out` only format the record into a
-ring in memory, as a finished text line. The caller makes no write(); only when another thread holds the
-lock of the ring at that moment does the wait for it cost a system call (futex). Your loop writes the ring out when the log
-descriptor can take it. A program that never calls `__util$logring_init()` logs as before.
+ring in memory, as a finished text line, and return at once. The ring is a block of memory of a fixed
+size inside your program; when its end is reached, it starts again from the beginning. Your program
+later carries the lines from the ring to the log (the standard output by default, Section 4.4), when
+the log descriptor - the number of the open file the log goes to - can take them. (The caller makes
+no `write()`; only when another thread holds the lock of the ring at that moment does the wait for it
+cost a system call, a futex.) A program that never calls `__util$logring_init()` logs as before.
+
+**In short: two ways to log.**
+
+* **Without the ring** (the default). Each record is written at once, by the thread that logs it.
+  Nothing to set up. Right for most programs, for tools, and while you debug.
+* **With the ring.** A record goes into memory at once and is written out later. **Your program**
+  writes it out: the library has no thread of its own for that. There are two places to do it:
+  in the event loop the program already has (Example 1 below: a daemon on `poll()` or `epoll()`), or
+  in a thread made only for this (Example 2: a program of worker threads with no such loop).
+  An `ERROR` or `FATAL` record is still written at the call, together with everything logged before
+  it: the caller waits for that, but only for a limited time (see "`ERROR` and `FATAL` are
+  synchronous" below).
+
+**Do you need it?** Only if both hold: the log goes where it may stall (a pipe, a terminal,
+journald, a slow disk), and a stall of the program in `write()` is not acceptable - a daemon that
+serves clients from one event loop is the typical case. A command-line tool does not need it. The
+cost: the memory of the ring (1 MiB by default), lines that appear a little later, and records still
+in the ring are lost if the process is killed by `kill -9` (see the end of this section).
+
+The call is `__util$logring_init(size, flags, exitms, waitms)`; 0 means the default for each of them
+(see below and the Reference Manual). In the examples the FAO directives (`!UL`, `!UQ`, `!%S`) are
+those of Chapter 5.
+
+If nobody writes the ring out, the records wait there until the next `ERROR`, `FATAL` or the exit;
+when the ring is full, new records are not accepted (they are counted and reported, see below).
 
 The time in the prefix is the time of the call, not of the output. The prefix is made when the record
-is stored, so the ring holds the finished line and the write-out only copies it. (Formatting is done at
-the call, for good. Keeping raw FAO parameters and formatting at the output was dropped: the crash dump
-needs records that are already text.) Every record has a sequence number;
+is stored, so the ring holds the finished line and the write-out only copies it. Every record has a sequence number;
 with `UTIL$M_LOGRING_SEQ` it is printed as `#<seq>` after the thread number, and with
 `UTIL$M_LOGRING_USEC` the fraction has six digits. With flags 0 the format is exactly the old one.
 
 **The loop.** Three routines belong to the loop. `__util$logfd()` gives the log descriptor and the
 number of records that wait; if it is not zero, add the descriptor to `poll()` with `POLLOUT`.
 `__util$logdrain()` writes what can go out without blocking: call it on every turn.
-`__util$logflush()` writes everything, waiting a limited time: call it before exit (the `atexit`
+Its argument, when not NULL, receives the number of records still waiting.
+`__util$logflush()` writes everything, waiting a limited time (its argument in milliseconds; 0 means
+`exitms`; `UTIL$_LOGTMO` says the time ran out): call it before exit (the `atexit`
 handler does it for you) and before you write to the log descriptor in another way.
 
-```c
-__util$logring_init(0, 0, 0, 0);
-for ( ;; )
-	{
-	struct pollfd	l_pfd [N];
-	unsigned	l_pend;
-	int		l_lfd, l_n;
+**Example 1: the loop of the program.** The program below reads its standard input, logs every
+block it got, and ends at end of input. Its event loop is a `poll()` on one descriptor of its own (the
+input) and, while records wait, on the log descriptor with `POLLOUT`. Save it as `ringloop.c`:
 
-	l_n = fill_my_fds(l_pfd);
-	__util$logfd(&l_lfd, &l_pend);
-	if ( l_pend )
+```c
+#define	__MODULE__	"RINGLOOP"
+#define	__FAC__		"RINGLOOP"
+
+#include	<stdlib.h>
+#include	<stdio.h>
+#include	<unistd.h>
+#include	<errno.h>
+#include	<poll.h>
+#include	"utility_routines.h"
+#include	"starlet.h"
+
+int	main	(void)
+{
+struct pollfd	l_pfd [2];
+char		l_buf [512];
+unsigned	l_pend, l_blocks = 0;
+int		l_lfd, l_n, l_eof = 0;
+ssize_t		l_len;
+UTIL$LOGSTAT	l_st;
+
+	__util$logring_init(0, 0, 0, 0);		/* 1 MiB ring, default limits		*/
+
+	while ( !l_eof )
 		{
-		l_pfd[l_n].fd = l_lfd;
-		l_pfd[l_n].events = POLLOUT;
-		l_n++;
+		l_pfd[0].fd = STDIN_FILENO;		/* Our own event: input		*/
+		l_pfd[0].events = POLLIN;
+		l_n = 1;
+
+		__util$logfd(&l_lfd, &l_pend);		/* Records waiting?		*/
+		if ( l_pend )
+			{
+			l_pfd[l_n].fd = l_lfd;		/* ... then wait for room in the log too */
+			l_pfd[l_n].events = POLLOUT;
+			l_n++;
+			}
+
+		if ( 0 > poll(l_pfd, l_n, 1000) )	/* 1 s at most: a turn even when idle */
+			{
+			if ( errno == EINTR )
+				continue;		/* A signal: just another turn	*/
+			break;				/* A real error: give up	*/
+			}
+
+		if ( l_pfd[0].revents & (POLLIN | POLLHUP | POLLERR) )
+			{
+			if ( 0 >= (l_len = read(STDIN_FILENO, l_buf, sizeof(l_buf))) )
+				l_eof = 1;
+			else	{
+				l_blocks++;
+				$LOG_FAO(STS$K_INFO, "got !UL octet!%S", (unsigned) l_len);
+				}
+			}
+
+		__util$logdrain(NULL);			/* On EVERY turn of the loop	*/
 		}
-	poll(l_pfd, l_n, 100);
-	/* ... handle the events; they log with $PUTMSG_FAO as before ... */
-	__util$logdrain(NULL);
-	}
-/* exit(): the atexit handler flushes within the exit limit */
+
+	$LOG_FAO(STS$K_INFO, "end of input");
+
+	/* Our own printf() to the same descriptor: write the ring out first, or the lines
+	** come out of order.  0 = wait up to the exit limit (2 s); if even that runs out,
+	** the order may break, and the call says so (UTIL$_LOGTMO). */
+	__util$logflush(0);
+	printf("Read %u block(s)\n", l_blocks);
+	fflush(stdout);
+
+	__util$logstat(&l_st);
+	$LOG_FAO(STS$K_INFO, "log: !UQ accepted, !UQ written, !UQ lost",
+		l_st.accepted, l_st.written, l_st.lost);
+
+	return	EXIT_SUCCESS;				/* exit() writes out the rest	*/
+}
 ```
+
+Build it and run it with a slow reader of the log (it sleeps a second before it reads):
+
+```sh
+cc -std=gnu11 -pthread -I/usr/local/include ringloop.c /usr/local/lib/libstarlet.a -o ringloop
+seq 1 100000 | ./ringloop | (sleep 1; cat)
+```
+
+The program reads all its input while the reader sleeps: the records wait in the ring, not in
+`write()`. (About 1150 lines of some 80 octets fit easily into the 1 MiB of the ring; with a
+smaller ring and a reader stuck longer, the records that do not fit would be counted as lost, see
+"When the ring is full".) Without the ring the program stops instead as soon as the pipe is full,
+until the reader wakes; try it:
+
+```sh
+seq 1 100000 | STARLET_LOGRING=OFF ./ringloop | (sleep 1; cat)
+```
+
+Every line of the output is a record `got 512 octets` or so; the end of it (the numbers vary):
+
+```
+19-12-2026 11:25:36.090  20903 [RINGLOOP\main:57] %RINGLOOP-I:  end of input
+Read 1151 block(s)
+19-12-2026 11:25:37.083  20903 [RINGLOOP\main:67] %RINGLOOP-I:  log: 1152 accepted, 1152 written, 0 lost
+```
+
+What to note:
+
+* `__util$logfd()` is asked on every turn. The log descriptor goes into `poll()` only while records
+  wait: a descriptor that can always be written would make the loop spin.
+* `__util$logdrain()` is called on every turn, whatever woke `poll()`. It never blocks.
+* `__util$logflush()` comes before the program's own `printf()`, because both write to the standard
+  output. That is why `Read ...` stands after all the records.
+* The return from `main()` is an `exit()`: its handler writes out the last record.
+
+**Example 2: a thread that writes the log out.** A program of worker threads often has no loop to put
+`__util$logdrain()` in. Then give the log a thread of its own: it waits until records are pending and
+the descriptor can take them, and writes them out. The workers only log. Save it as `ringthr.c`:
+
+```c
+#define	__MODULE__	"RINGTHR"
+#define	__FAC__		"RINGTHR"
+
+#include	<stdlib.h>
+#include	<poll.h>
+#include	<pthread.h>
+#include	"utility_routines.h"
+#include	"starlet.h"
+
+#define	NWORKERS	4
+
+static	int		s_stop;				/* Set by main() at the end		*/
+
+static	void	*worker	(void *a_arg)
+{
+unsigned	l_i;
+
+	__util$logring_thread();			/* A stack overflow here is dumped too	*/
+
+	for ( l_i = 0; l_i < 1000; l_i++ )
+		$LOG_FAO(STS$K_INFO, "worker !UL, step !UL", (unsigned) (size_t) a_arg, l_i);
+
+	return	NULL;
+}
+
+static	void	*writer	(void *a_arg)
+{
+struct pollfd	l_pfd;
+unsigned	l_pend;
+int		l_lfd;
+
+	(void) a_arg;
+
+	while ( !__atomic_load_n(&s_stop, __ATOMIC_ACQUIRE) )
+		{
+		__util$logfd(&l_lfd, &l_pend);
+
+		if ( l_pend )
+			{
+			l_pfd.fd = l_lfd;		/* Something waits: until the log takes it */
+			l_pfd.events = POLLOUT;
+			poll(&l_pfd, 1, 100);
+			}
+		else	poll(NULL, 0, 20);		/* Nothing waits: a short nap		*/
+
+		__util$logdrain(NULL);
+		}
+
+	return	NULL;
+}
+
+int	main	(void)
+{
+pthread_t	l_wtid, l_tid [NWORKERS];
+size_t		l_i;
+
+	__util$logring_init(0, 0, 0, 0);
+
+	pthread_create(&l_wtid, NULL, writer, NULL);
+
+	for ( l_i = 0; l_i < NWORKERS; l_i++ )
+		pthread_create(&l_tid[l_i], NULL, worker, (void *) l_i);
+
+	for ( l_i = 0; l_i < NWORKERS; l_i++ )
+		pthread_join(l_tid[l_i], NULL);
+
+	__atomic_store_n(&s_stop, 1, __ATOMIC_RELEASE);
+	pthread_join(l_wtid, NULL);
+
+	$LOG_FAO(STS$K_INFO, "all workers done");
+	__util$logring_end(0);				/* Writes out the rest, back to direct write()s */
+
+	return	EXIT_SUCCESS;
+}
+```
+
+```sh
+cc -std=gnu11 -pthread -I/usr/local/include ringthr.c /usr/local/lib/libstarlet.a -o ringthr
+./ringthr | (sleep 1; wc -l)
+```
+
+It prints `4001`: the four workers ran at full speed while the reader slept, and no record was lost
+(4000 records of some 70 octets are far less than the 1 MiB of the ring).
+
+What to note:
+
+* When nothing waits, the writer naps 20 ms; a record may then appear in the log up to 20 ms late (an
+  `ERROR` or `FATAL` does not wait for the writer). A shorter nap gives a fresher log, a longer one
+  fewer wake-ups.
+* Only one thread writes the ring out at a time. Another thread may call `__util$logdrain()` too: it
+  returns at once while the writer is busy.
+* Each worker calls `__util$logring_thread()`, so that a stack overflow in it still dumps the ring (see
+  "A crash" below).
+* At the end `main()` stops the writer and calls `__util$logring_end()`: it writes out the rest, and the
+  log is direct again (one `write()` per record). Without that call `exit()` would write the rest out.
+* `s_stop` is used by two threads, so it is read and set with atomic operations. The return values of
+  `pthread_create()` are not checked only to keep the example short.
+
+The rest of this section is the detail: what an `ERROR` waits for, what happens when the ring is full,
+what blocks, and the crash dump. For a first program the two examples above and "The rule" at the
+end of the section are enough.
 
 The size of the ring is a parameter (0 means 1 MiB; from 64 KiB to 2 GiB). `exitms` (0 means 2000) is
 how long the flush at exit and after a `FATAL` record may take. `waitms` (0 means 1000) is how long an
-`ERROR` or `FATAL` record waits for the descriptor to take the data.
+`ERROR` record waits for the descriptor to take the data; a `FATAL` record waits up to `exitms`.
 
 **`ERROR` and `FATAL` are synchronous.** With the ring on, the caller of an `ERROR` or `FATAL` record
 puts it into the ring and waits, by the clock, until everything up to it, the record itself included,
@@ -1203,7 +1427,7 @@ value, `INFO`) and the log stays synchronous. The arguments are checked first: b
 **Signal handlers.** Without the ring, logging from a signal handler was one `write()` and "worked".
 With the ring on, a record takes a mutex and can deadlock: do not log from your own signal handler. The
 exceptions are the crash handler of the library and `__util$logcrash()`. They take no lock and call only async-signal-safe
-functions (`write`, `send`, `poll`, `open`, `clock_gettime`, `sigaction`, `raise`). It reads the ring through an atomic
+functions (`write`, `send`, `poll`, `open`, `clock_gettime`, `sigaction`, `raise`). The crash handler reads the ring through an atomic
 commit index (a record is committed by an atomic store of the head after its text is written), and it runs
 once. Check a daemon for logging in signal handlers before you turn the ring on. (The output lock is a
 plain mutex with an owner hint: a handler that logs while our write-out is under it, because
