@@ -1,6 +1,6 @@
 #define	__MODULE__	"CLI_ROUTINES"
-#define	__IDENT__	"X.00-17ECO08"
-#define	__REV__		"0.17.8"
+#define	__IDENT__	"X.00-17ECO09"
+#define	__REV__		"0.17.9"
 
 /*
 **++
@@ -114,6 +114,12 @@
 **				at the first qualifier, and a word after it failed.  A line that parsed before parses the same way.
 **				The surplus-word and "must follow '='" messages moved to __cli$parse_params() (a word with no free
 **				parameter left).
+**
+**	20-DEC-2026	RRL	X.00-17ECO09 : StarLet 1.10.5: "last wins" for a list too, as in the DCL (checked on OpenVMS V8.3:
+**				"DIRECTORY /EXCLUDE=A /EXCLUDE=B" excludes B only) - a repeat of a CLI$M_LIST qualifier replaces
+**				the elements of the earlier occurrences ("/TAG=(a,b) /TAG=c" is c; it was a, b, c).  An occurrence
+**				without elements ("/TAG", "/TAG=", "/TAG=()") is the last one too: present, affirmative, no
+**				element ("/TAG=a /TAG" kept a).  s_cli$drop_items() drops all the items, s_cli$has_items() goes.
 **
 **--
 */
@@ -870,21 +876,19 @@ CLI_PQDESC	*qsel;
 	return	qsel;
 }
 
-/* S_CLI$DROP_ITEMS - "last wins": unlink and free the items of <qsel> stored so far, all of them or (a_negonly, for a
-** list) only the negated ones and the empty placeholder of an occurrence without elements; called before a new
-** occurrence of the qualifier is stored.
+/* S_CLI$DROP_ITEMS - "last wins": unlink and free all the items of <qsel> stored so far (a value, the elements of a
+** list, a /NO<name>); called before a new occurrence of the qualifier is stored.
 */
 static	void	s_cli$drop_items	(
 	CLI_CTX		*clictx,
-	CLI_PQDESC	*qsel,
-		int	a_negonly
+	CLI_PQDESC	*qsel
 			)
 {
 CLI_ITEM	**l_pp = &clictx->avlist, *l_it;
 
 	while ( (l_it = *l_pp) )
 		{
-		if ( (l_it->pqdesc == qsel) && (!a_negonly || (l_it->state & CLI$M_NEGATED) || !$ASCLEN(&l_it->val)) )
+		if ( l_it->pqdesc == qsel )
 			{
 			*l_pp = l_it->next;
 			free(l_it);
@@ -893,19 +897,6 @@ CLI_ITEM	**l_pp = &clictx->avlist, *l_it;
 
 		l_pp = &l_it->next;
 		}
-}
-
-/* S_CLI$HAS_ITEMS - 1 if an item of <qsel> is stored already */
-static	int	s_cli$has_items	(
-	CLI_CTX		*clictx,
-	CLI_PQDESC	*qsel
-			)
-{
-	for ( CLI_ITEM *l_it = clictx->avlist; l_it; l_it = l_it->next )
-		if ( l_it->pqdesc == qsel )
-			return	1;
-
-	return	0;
 }
 
 static	int	__cli$parse_quals(
@@ -967,7 +958,7 @@ const char	*l_cval;
 					? $LOG_FAO(STS$K_FATAL, "Negated qualifier '!AD' takes no value, '!AZ' is not allowed", (int) (len + (aptr - argv[i])), argv[i], vptr)
 					: STS$K_FATAL;
 
-			s_cli$drop_items (clictx, qsel, 0);	/* last wins: /NO<name> cancels the earlier ones	*/
+			s_cli$drop_items (clictx, qsel);	/* last wins: /NO<name> cancels the earlier ones	*/
 
 			if ( !(1 & (status = __cli$add_item2ctx (clictx, CLI$K_QUAL, qsel, NULL, CLI$M_NEGATED))) )
 				return	status;
@@ -994,7 +985,7 @@ const char	*l_cval;
 
 			int	l_stored = 0;
 
-			s_cli$drop_items (clictx, qsel, 1);	/* a repeat adds its elements; /NO<name>, an empty item go	*/
+			s_cli$drop_items (clictx, qsel);	/* last wins: the elements of this occurrence replace the earlier ones	*/
 
 			if ( *p == '(' )
 				p++;
@@ -1023,9 +1014,8 @@ const char	*l_cval;
 					p++;
 				}
 
-			/* No element ("/TAG=()", "/TAG=(,)"): the qualifier is still given, affirmative - an empty item, unless
-			** elements of an earlier occurrence stand (an empty item first would stop the drain loop at once) */
-			if ( !l_stored && !s_cli$has_items(clictx, qsel) )
+			/* No element ("/TAG=()", "/TAG=(,)"): the qualifier is still given, affirmative - an empty item */
+			if ( !l_stored )
 				if ( !(1 & (status = __cli$add_item2ctx (clictx, CLI$K_QUAL, qsel, "", 0))) )
 					return	status;
 
@@ -1041,12 +1031,9 @@ const char	*l_cval;
 			if ( !(1 & (status = __cli$val_check(clictx, qsel, &l_cval, l_canon))) )
 				return	status;
 
-		/* Last wins: the value of this occurrence replaces the earlier ones.  A list given empty ("/TAG", "/TAG=")
-		** replaces only an earlier /NO<name>, and adds no empty item after elements of an earlier occurrence */
-		s_cli$drop_items (clictx, qsel, (qsel->flag & CLI$M_LIST) ? 1 : 0);
-
-		if ( (qsel->flag & CLI$M_LIST) && s_cli$has_items(clictx, qsel) )
-			continue;
+		/* Last wins: the value of this occurrence replaces the earlier ones; a list given empty ("/TAG", "/TAG=")
+		** too - present, affirmative, no element */
+		s_cli$drop_items (clictx, qsel);
 
 		if ( !(1 & (status = __cli$add_item2ctx (clictx, CLI$K_QUAL, qsel, l_cval, 0))) )
 			return	status;

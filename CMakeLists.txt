@@ -353,13 +353,16 @@
 #					(and "/DETAIL=") refused, the value was stored.  Parameters and qualifiers in any order, as in
 #					the DCL: a word after a qualifier takes the next free parameter (it failed the parse).
 #					tests/test_cli_negated.c, tests/test_cli_filepath.c.
+#		20-DEC-2026	RRL	VERSION -> 1.10.5. cli_routines.c X.00-17ECO09: "last wins" for a list too, as in the DCL
+#					("/TAG=(a,b) /TAG=c" is c, it was a, b, c; "/TAG=a /TAG" - no element, it kept a).
+#					tests/test_cli_negated.c.  The manuals en/ru.
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.10.4 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.10.5 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.

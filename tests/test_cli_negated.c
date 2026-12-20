@@ -12,8 +12,11 @@
 **	parameter, and the price of the fix: a one-component root path "/no<prefix of a negatable qualifier>" ("/notes"
 **	with /[NO]TEST) is that qualifier negated, "/notes/a.txt", "./notes" and "//notes" stay paths.
 **	StarLet 1.10.3 (TheWorks 51-1, 51-2): "last wins" for the value (__cli$get_value, __cli$get_keyword) as for the
-**	state; a list qualifier adds its elements on a repeat, a /NO<name> drops them and the next affirmative drops the
-**	/NO<name>; "/NO<name>=value" is refused; "/NODETAIL eth0" is a surplus word ("/DETAIL eth0" keeps the '=' hint).
+**	state; a /NO<name> drops the elements of a list and the next affirmative drops the /NO<name>; "/NO<name>=value" is
+**	refused; "/NODETAIL eth0" is a surplus word ("/DETAIL eth0" keeps the '=' hint).
+**
+**	StarLet 1.10.5: "last wins" for a list too, as in the DCL - a repeat replaces the elements ("/tag=(a,b) /tag=c"
+**	is c), an occurrence without elements is present with no element ("/tag=a /tag=" was a).
 **
 **  MODULE:  test_cli_negated.c
 **--
@@ -258,14 +261,14 @@ int main (void)
 	__cli$cleanup(l_ctx);
 	}
 
-	/* A list: a repeat adds its elements; /NO<name> drops what came before; the next affirmative drops the /NO<name> */
+	/* A list: last wins (1.10.5) - a repeat replaces the elements; /NO<name> drops them; the next affirmative drops the /NO<name> */
 	{
 	char	l_b[128];
 	char *l_a[] = { "set", "lldp", "/tag=(a,b)", "/tag=c" };
 	char *l_c[] = { "set", "lldp", "/tag=(a,b)", "/notag" };
 	char *l_d[] = { "set", "lldp", "/tag=(a,b)", "/notag", "/tag=c" };
 	char *l_e[] = { "set", "lldp", "/notag", "/tag" };
-	CHECK( s_parse(ARGC(l_a), l_a, &l_ctx) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), "a,b,c"), "'/tag=(a,b) /tag=c' gives a,b,c");
+	CHECK( s_parse(ARGC(l_a), l_a, &l_ctx) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), "c"), "'/tag=(a,b) /tag=c' gives c (last wins)");
 	__cli$cleanup(l_ctx);
 	CHECK( s_parse(ARGC(l_c), l_c, &l_ctx) && (2 == s_state(l_ctx, Q_TAG)) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), ""),
 		"'/tag=(a,b) /notag': negated, no element left");
@@ -290,9 +293,20 @@ int main (void)
 	__cli$cleanup(l_ctx);
 	CHECK( s_parse(ARGC(l_d), l_d, &l_ctx) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), "a"), "'/tag /tag=a' gives a (no empty item first)");
 	__cli$cleanup(l_ctx);
-	CHECK( s_parse(ARGC(l_e), l_e, &l_ctx) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), "a,b,c"), "'/tag=(a,b) /tag /tag=c' gives a,b,c");
+	CHECK( s_parse(ARGC(l_e), l_e, &l_ctx) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), "c"), "'/tag=(a,b) /tag /tag=c' gives c");
 	__cli$cleanup(l_ctx);
-	CHECK( s_parse(ARGC(l_f), l_f, &l_ctx) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), "a"), "'/tag=a /tag=' keeps a");
+	CHECK( s_parse(ARGC(l_f), l_f, &l_ctx) && (1 == s_state(l_ctx, Q_TAG)) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), ""),
+		"'/tag=a /tag=': present, affirmative, no element (last wins)");
+	__cli$cleanup(l_ctx);
+	{
+	char *l_g[] = { "set", "lldp", "/tag=a", "/tag" };
+	char *l_h[] = { "set", "lldp", "/tag=(a,b)", "/tag=()" };
+	CHECK( s_parse(ARGC(l_g), l_g, &l_ctx) && (1 == s_state(l_ctx, Q_TAG)) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), ""),
+		"'/tag=a /tag': present, no element");
+	__cli$cleanup(l_ctx);
+	CHECK( s_parse(ARGC(l_h), l_h, &l_ctx) && (1 == s_state(l_ctx, Q_TAG)) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), ""),
+		"'/tag=(a,b) /tag=()': present, no element");
+	}
 	__cli$cleanup(l_ctx);
 	}
 

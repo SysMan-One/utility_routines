@@ -3,10 +3,10 @@
 ## Programmer's Guide
 
     Order Number:       STARLET-PG-0171
-    Software Version:   STARLET Version 1.10.4
+    Software Version:   STARLET Version 1.10.5
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Programmer's Guide of Version 1.7.1.
-    Date:               17-DEC-2026
+    Date:               20-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -2280,7 +2280,7 @@ typedef struct __cli__verb__ {
 | Flag | Meaning |
 |---|---|
 | `CLI$M_NEGATABLE` | The qualifier has a `/NOname` form |
-| `CLI$M_LIST` | It takes a list, `/tag=(a,b,c)` or a repeat |
+| `CLI$M_LIST` | It takes a list, `/tag=(a,b,c)` |
 | `CLI$M_REQUIRED` | It must be given, else the parse fails (parameters too) |
 
 A parameter is optional unless it is `CLI$M_REQUIRED`.
@@ -2470,7 +2470,8 @@ need for `__util$lookup_key` on a stored keyword any more.
 `CLI$M_PRESENT`, and `CLI$M_NEGATED` for a `/NO` form), `STS$K_WARN` if not. If a qualifier is
 repeated, the *last* occurrence decides: `/LOG /NOLOG` is negated and `/NOLOG /LOG` is on. Since
 1.10.3 the value follows the same rule: after `/MTU=1 /MTU=2`, `__cli$get_value` gives 2. A list
-qualifier adds its elements on a repeat, and a `/NO` form drops the ones before it. `/NOMTU=5` is an
+qualifier too, since 1.10.5: `/TAG=(a,b) /TAG=c` gives `c` only, as in the DCL; a `/NO` form drops the
+elements before it. `/NOMTU=5` is an
 error: a negated qualifier has no value. Since 1.10.4 so is `/LOG=x` for a switch (`CLI$K_OPT`): it is
 given or not, and has no value.
 
@@ -2495,7 +2496,8 @@ and returns what it returns. An action routine has the signature `int (CLI_CTX *
   value.
 * **A switch (`CLI$K_OPT`) has no value** (since 1.10.4): `/LOG=x` and `/LOG=` are an error. A word
   after it (`/LOG x`) is the next free parameter, or a surplus word when none is free.
-* **Lists:** `/tag=(a,b,c)` or `/tag=a,b,c`, for `CLI$M_LIST`.
+* **Lists:** `/tag=(a,b,c)` or `/tag=a,b,c`, for `CLI$M_LIST`. A repeat does not add to the list, the
+  last one wins, as in the DCL (since 1.10.5): `/tag=(a,b) /tag=c` gives `c` only.
 * **A path is a value, but only where a path is wanted.** A token that names a defined qualifier, also
   in its negated form `/NOname` (since 1.10.2), is a qualifier, never a parameter. So
   `/notes` is `/NOTEST` when a negatable `TEST` exists; write such a path `./notes` or `//notes`. A token that begins with `/` and names none is
@@ -3043,7 +3045,7 @@ rule on messages and may print as they like.
 | `cli_help` | The built-in help detector: `/HELP`, `-h`, `--help` yes, a bare `help` no; `*clictx` zeroed on early failure |
 | `cli_nested` | `SHOW STATISTICS`: a sub-verb is looked up in its parent's list |
 | `cli_filepath` | `/etc/passwd` stays a value while a real qualifier still parses; a bare surplus token is reported; since 1.10.4 a word after a qualifier takes the free parameter |
-| `cli_negated` | Since 1.10.2: `/NOname` and `--noname` in the place of an optional parameter (first, in the middle, at the end), before a `CLI$K_FILE` and a `CLI$K_DEVICE` parameter (`/notes` with `/[NO]TEST` is the negated qualifier; `/notes/a.txt`, `./notes`, `//notes` stay paths), with value qualifiers and "last wins"; `/NODE` against a negated `/DE...`; a non-negatable qualifier with `/NO`, an ambiguous one and required parameters refused. Since 1.10.3: "last wins" for the value (`/MTU=1 /MTU=2`, a keyword), a list on a repeat, after `/NO` and empty, `/NO<name>=value` refused, the messages of `/NODETAIL eth0` and `/NOMTU=5`. Since 1.10.4: a switch (`CLI$K_OPT`) refuses `/DETAIL=x` and `--detail=`; `/DETAIL eth0` gives P1, parameters and qualifiers interleaved |
+| `cli_negated` | Since 1.10.2: `/NOname` and `--noname` in the place of an optional parameter (first, in the middle, at the end), before a `CLI$K_FILE` and a `CLI$K_DEVICE` parameter (`/notes` with `/[NO]TEST` is the negated qualifier; `/notes/a.txt`, `./notes`, `//notes` stay paths), with value qualifiers and "last wins"; `/NODE` against a negated `/DE...`; a non-negatable qualifier with `/NO`, an ambiguous one and required parameters refused. Since 1.10.3: "last wins" for the value (`/MTU=1 /MTU=2`, a keyword), a list on a repeat, after `/NO` and empty, `/NO<name>=value` refused, the messages of `/NODETAIL eth0` and `/NOMTU=5`. Since 1.10.4: a switch (`CLI$K_OPT`) refuses `/DETAIL=x` and `--detail=`; `/DETAIL eth0` gives P1, parameters and qualifiers interleaved. Since 1.10.5: a repeated list - the last occurrence only (`/tag=(a,b) /tag=c` is c), an empty last occurrence has no element |
 | `tlv` | A full PDU round trip: header, word, longword, quadword, blocks, lookup, a missing tag |
 | `log_overflow` | An oversized record is truncated in bounds and its newline or zero lands inside the buffer; run under ASan |
 | `setlogfd` | The log goes to a given descriptor without seizing the standard streams; a negative descriptor is refused |

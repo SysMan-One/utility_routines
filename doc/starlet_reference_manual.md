@@ -3,10 +3,10 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.10.4
+    Software Version:   STARLET Version 1.10.5
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
-    Date:               17-DEC-2026
+    Date:               20-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -50,6 +50,14 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.10.5
+
+Version 1.10.5 makes a repeated `CLI$M_LIST` qualifier follow the DCL too: the last occurrence wins, its elements
+replace the ones before (rule 10 of Section 4.4). `/TAG=(a,b) /TAG=c` gives c only; before, it gave a, b, c. An
+occurrence without elements (`/TAG`, `/TAG=`, `/TAG=()`) is the last one as well: the qualifier is present and
+affirmative, with an empty value; before, `/TAG=a /TAG` kept a. A program that kept its own "last wins" for a list
+can drop it; a program that told its users to repeat a list qualifier to add to it must ask for one list instead.
 
 ## Changes in Version 1.10.4
 
@@ -7320,10 +7328,10 @@ compared with the verbs. `ASC$K_SZ` (255) is the size of the container of a valu
    inside quotes is not protected.
 10. When a qualifier is repeated, the last occurrence wins (since 1.10.3): `__cli$present`,
     `__cli$get_value` and `__cli$get_keyword` all report it (`/MTU=1 /MTU=2` gives 2, `/MODE=fast
-    /MODE=slow` gives slow; before 1.10.3 the value was the first). A `CLI$M_LIST` qualifier adds its elements on a repeat
-    (`/TAG=a /TAG=b` gives a, then b), but a `/NO<name>` drops what came before it, and the next
-    affirmative occurrence drops the `/NO<name>` (`/TAG=a /NOTAG /TAG=c` gives c). An empty occurrence of
-    a list (`/TAG`, `/TAG=`, `/TAG=()`) adds nothing to elements that stand; alone it is an empty value.
+    /MODE=slow` gives slow; before 1.10.3 the value was the first). A `CLI$M_LIST` qualifier too (since 1.10.5;
+    before, a repeat added its elements): `/TAG=a /TAG=b` gives b only, `/TAG=a /NOTAG` is negated,
+    `/TAG=a /NOTAG /TAG=c` gives c. An empty occurrence of a list (`/TAG`, `/TAG=`, `/TAG=()`) is the last
+    one as well: present, affirmative, an empty value.
     A negated qualifier takes no value: `/NO<name>=value` fails with `STS$K_FATAL` (before 1.10.3 the
     value was dropped silently). A word after a negated qualifier is reported as a surplus word, not as a
     value without `=`. A `CLI$K_OPT` qualifier takes no value either: `/name=value` fails with `STS$K_FATAL`

@@ -20,6 +20,8 @@ extern "C" {
 **
 **  MODIFICATION HISTORY:
 **
+**	20-DEC-2026	RRL	X.00-17ECO09 : CLI$M_LIST comment: a repeat replaces the list ("last wins", StarLet 1.10.5).
+**
 **	31-OCT-2026	CLD	X.00-17ECO1 : __cli$get_keyword() returns STS$K_WARN for an item present with an empty value.
 **
 **	31-OCT-2026	CLD	X.00-17 : CLI_PQDESC.flag comment corrected (the field is live);
@@ -61,7 +63,7 @@ extern "C" {
 
 /* Descriptor flags (CLI_PQDESC.flag) - describe how a qualifier behaves.	*/
 #define	CLI$M_NEGATABLE	1	/* Qualifier accepts a /NO<name> form		*/
-#define	CLI$M_LIST	2	/* Accepts a value list: /Q=(a,b,c) or repeats	*/
+#define	CLI$M_LIST	2	/* Accepts a value list: /Q=(a,b,c); a repeat replaces it	*/
 #define	CLI$M_REQUIRED	0x10	/* Must be supplied, else the parse fails	*/
 
 /* Item state flags (CLI_ITEM.state) - reported by __cli$present().	*/
