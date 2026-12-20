@@ -349,13 +349,17 @@
 #					"last wins" for the value as for the state (__cli$get_value gave the first); a list adds its
 #					elements on a repeat, /NO<name> drops them; "/NO<name>=value" refused (was dropped silently);
 #					"/NODETAIL eth0" - a surplus word, not "Value must follow '='".  tests/test_cli_negated.c.
+#		20-DEC-2026	RRL	VERSION -> 1.10.4. cli_routines.c X.00-17ECO08: a CLI$K_OPT qualifier is a switch - "/DETAIL=x"
+#					(and "/DETAIL=") refused, the value was stored.  Parameters and qualifiers in any order, as in
+#					the DCL: a word after a qualifier takes the next free parameter (it failed the parse).
+#					tests/test_cli_negated.c, tests/test_cli_filepath.c.
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.10.3 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.10.4 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.

@@ -312,13 +312,27 @@ int main (void)
 	__cli$cleanup(l_ctx);
 	}
 
-	/* A parameter after a qualifier is surplus - the parameters come first, as for an affirmative qualifier */
+	/* Parameters and qualifiers in any order, as in the DCL (1.10.4): a word after a qualifier takes the next free parameter */
 	{
 	char *l_a[] = { "set", "lldp", "/detail", "eth0" };
 	char *l_b[] = { "set", "lldp", "/nodetail", "eth0" };
-	CHECK( !s_parse(ARGC(l_a), l_a, &l_ctx), "'set lldp /detail eth0' must be refused (surplus token)");
+	char *l_c[] = { "set", "lldp", "/mtu=1500", "eth0", "/nodetail", "ch1", "/system_name=sw1" };
+	char *l_d[] = { "set", "lldp", "/mtu", "1500" };
+	char *l_e[] = { "set", "lldp", "eth0", "ch1", "extra", "/detail" };
+	CHECK( s_parse(ARGC(l_a), l_a, &l_ctx) && s_value(l_ctx, &s_lldp_params[0], "eth0") && (1 == s_state(l_ctx, Q_DETAIL)),
+		"'set lldp /detail eth0': P1 is eth0, /detail on");
 	__cli$cleanup(l_ctx);
-	CHECK( !s_parse(ARGC(l_b), l_b, &l_ctx), "'set lldp /nodetail eth0' must be refused the same way");
+	CHECK( s_parse(ARGC(l_b), l_b, &l_ctx) && s_value(l_ctx, &s_lldp_params[0], "eth0") && (2 == s_state(l_ctx, Q_DETAIL)),
+		"'set lldp /nodetail eth0': P1 is eth0, /detail negated");
+	__cli$cleanup(l_ctx);
+	CHECK( s_parse(ARGC(l_c), l_c, &l_ctx) && s_value(l_ctx, &s_lldp_params[0], "eth0") && s_value(l_ctx, &s_lldp_params[1], "ch1")
+		&& s_value(l_ctx, Q_MTU, "1500") && (2 == s_state(l_ctx, Q_DETAIL)) && s_value(l_ctx, Q_SYSNAME, "sw1"),
+		"'set lldp /mtu=1500 eth0 /nodetail ch1 /system_name=sw1': P1, P2 and the qualifiers interleaved");
+	__cli$cleanup(l_ctx);
+	CHECK( s_parse(ARGC(l_d), l_d, &l_ctx) && s_value(l_ctx, &s_lldp_params[0], "1500") && (1 == s_state(l_ctx, Q_MTU)),
+		"'set lldp /mtu 1500': 1500 is P1 (a free parameter), /mtu has no value - as in the DCL");
+	__cli$cleanup(l_ctx);
+	CHECK( !s_parse(ARGC(l_e), l_e, &l_ctx), "'set lldp eth0 ch1 extra /detail': a third word is surplus");
 	__cli$cleanup(l_ctx);
 	}
 
@@ -450,20 +464,22 @@ int main (void)
 	__cli$cleanup(l_ctx);
 	CHECK( !s_parse(ARGC(l_b), l_b, &l_ctx), "'copy a /noconfirm' must be refused (P2 missing)");
 	__cli$cleanup(l_ctx);
-	CHECK( !s_parse(ARGC(l_c), l_c, &l_ctx), "'copy /noconfirm a b' must be refused (P1 missing)");
+	CHECK( s_parse(ARGC(l_c), l_c, &l_ctx) && (2 == s_state(l_ctx, &s_copy_quals[0])), "'copy /noconfirm a b' must parse (any order, 1.10.4)");
 	__cli$cleanup(l_ctx);
 	}
 
 #ifndef	_WIN32
-	/* The messages (1.10.3): a surplus word after a qualifier without a value; a value of a negated qualifier */
+	/* The messages (1.10.3, 1.10.4): a surplus word after a qualifier without a value; a value of a negated or a CLI$K_OPT qualifier */
 	{
 	char	l_name[] = TEST$TMP "clineg-XXXXXX", l_log[2048];
 	int	l_fd;
 	ssize_t	l_n;
-	char *l_a[] = { "set", "lldp", "/nodetail", "eth0" };
-	char *l_b[] = { "set", "lldp", "/detail", "eth0" };
-	char *l_c[] = { "set", "lldp", "/mtu", "1500" };
+	char *l_a[] = { "set", "lldp", "p1", "p2", "/nodetail", "eth0" };
+	char *l_b[] = { "set", "lldp", "p1", "p2", "/detail", "eth0" };
+	char *l_c[] = { "set", "lldp", "p1", "p2", "/mtu", "1500" };
 	char *l_d[] = { "set", "lldp", "/nomtu=5" };
+	char *l_e[] = { "set", "lldp", "/detail=x" };
+	char *l_f[] = { "set", "lldp", "--detail=" };
 
 	CHECK( 0 <= (l_fd = mkstemp(l_name)), "mkstemp() of the log file");
 	__util$setlogfd(l_fd);
@@ -475,6 +491,10 @@ int main (void)
 	__cli$cleanup(l_ctx);
 	s_parse(ARGC(l_d), l_d, &l_ctx);
 	__cli$cleanup(l_ctx);
+	CHECK( !s_parse(ARGC(l_e), l_e, &l_ctx), "'/detail=x' (CLI$K_OPT, a switch) must be refused");
+	__cli$cleanup(l_ctx);
+	CHECK( !s_parse(ARGC(l_f), l_f, &l_ctx), "'--detail=' (CLI$K_OPT, an empty value) must be refused");
+	__cli$cleanup(l_ctx);
 	__util$setlogfd(2);
 	lseek(l_fd, 0, SEEK_SET);
 	l_n = read(l_fd, l_log, sizeof(l_log) - 1);
@@ -483,7 +503,9 @@ int main (void)
 	unlink(l_name);
 
 	CHECK( NULL != strstr(l_log, "surplus token 'eth0' (the qualifier '/nodetail' takes no value)"), "'/nodetail eth0': a surplus word");
-	CHECK( NULL != strstr(l_log, "Value 'eth0' must follow '=' of the qualifier '/detail'"), "'/detail eth0' (CLI$K_OPT stores a value): the '=' hint");
+	CHECK( NULL != strstr(l_log, "surplus token 'eth0' (the qualifier '/detail' takes no value)"), "'/detail eth0' (CLI$K_OPT): a surplus word");
+	CHECK( NULL != strstr(l_log, "Qualifier '/detail' takes no value, 'x' is not allowed"), "'/detail=x': refused with the reason");
+	CHECK( NULL != strstr(l_log, "Qualifier '--detail' takes no value, '' is not allowed"), "'--detail=': refused with the reason");
 	CHECK( NULL != strstr(l_log, "Value '1500' must follow '=' of the qualifier '/mtu'"), "'/mtu 1500': the value wants '='");
 	CHECK( NULL != strstr(l_log, "Negated qualifier '/nomtu' takes no value, '5' is not allowed"), "'/nomtu=5': refused with the reason");
 	CHECK( NULL == strstr(l_log, "must follow '=' of the qualifier '/nodetail'"), "no 'must follow =' for /nodetail any more");

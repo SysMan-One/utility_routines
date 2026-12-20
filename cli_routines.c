@@ -1,6 +1,6 @@
 #define	__MODULE__	"CLI_ROUTINES"
-#define	__IDENT__	"X.00-17ECO07"
-#define	__REV__		"0.17.7"
+#define	__IDENT__	"X.00-17ECO08"
+#define	__REV__		"0.17.8"
 
 /*
 **++
@@ -10,7 +10,7 @@
 **  ABSTRACT: A portable command line parser modelled on the OpenVMS CDU/CLI: it matches argv against a table of verbs
 **	(with sub-verbs), parameters and qualifiers by the DCL rules (abbreviations, /NO<name>, value lists, keywords),
 **	validates the value types, builds a parse context and dispatches the action routine of the verb.  Syntax:
-**	<verb> [p1 p2 ... p8] [/qualifiers[=<value> ...]]; the Unix form --name is accepted for a qualifier.  /HELP, -h and --help
+**	<verb> [p1 p2 ... p8] [/qualifiers[=<value> ...]], in any order; the Unix form --name is accepted for a qualifier.  /HELP, -h and --help
 **	print a usage screen made from the tables.  Needs starlet (__util$bintim() for CLI$K_TIME).
 **
 **  AUTHORS: StarLet Squad and Ruslan R. Laishev (AKA: BadAss SysMan)
@@ -104,6 +104,16 @@
 **				affirmative, with an empty value (it was absent); an empty occurrence of a list adds no empty
 **				item after elements ("/TAG /TAG=a" gave an empty item first, which stops a drain loop at
 **				once) - "/TAG=a /TAG" keeps a.
+**
+**	20-DEC-2026	RRL	X.00-17ECO08 : StarLet 1.10.4: a CLI$K_OPT qualifier is a switch, present or not - "/DETAIL=x" (also
+**				"/DETAIL=") is refused ("takes no value"); the value was stored and not checked.  "/DETAIL eth0" is a
+**				surplus word now, as after a negated qualifier.
+**				Parameters and qualifiers in any order, as in the DCL ("SET LLDP /DETAIL eth0" is "SET LLDP eth0
+**				/DETAIL"): __cli$parse_params() sorts the words first - a qualifier (rule of s_cli$match_qual) goes
+**				to __cli$parse_quals(), any other word takes the next free parameter; the positional scan stopped
+**				at the first qualifier, and a word after it failed.  A line that parsed before parses the same way.
+**				The surplus-word and "must follow '='" messages moved to __cli$parse_params() (a word with no free
+**				parameter left).
 **
 **--
 */
@@ -921,40 +931,10 @@ const char	*l_cval;
 			aptr++;					/* VMS form:  /name		*/
 		else if ( (aptr[0] == '-') && (aptr[1] == '-') )
 			aptr += 2;				/* GNU long form:  --name	*/
-		else	{
-			/*
-			 * A bare token here took neither a parameter nor a qualifier -
-			 * the parameters are already filled (or a qualifier stopped the
-			 * scan) and this is not a qualifier. Report it rather than drop it
-			 * silently: it is a surplus parameter, or a value which stands after
-			 * a space instead of '=' ("/blocks 5" - the DCL wants "/blocks=5" as well).
-			 */
-			char	*l_prev = i ? argv[i - 1] : NULL;
-
-			if ( l_prev && ((l_prev[0] == '/') || ((l_prev[0] == '-') && (l_prev[1] == '-'))) && !strchr(l_prev, '=') )
-				{
-				/* The word before is a qualifier: a negated one takes no value, so the word is surplus, not a
-				** value without '=' (a CLI$K_OPT qualifier stores a value given with '=' - the hint stays) */
-				const char	*l_pn = l_prev + ((l_prev[0] == '/') ? 1 : 2);
-				CLI_PQDESC	*l_pq;
-				int		l_neg, l_amb;
-
-				l_pq = s_cli$match_qual (verb, l_pn, (int) strnlen(l_pn, ASC$K_SZ), &l_neg, &l_amb);
-
-				if ( l_pq && l_neg )
-					return	(clictx->opts & CLI$M_OPSIGNAL)
-						? $LOG_FAO(STS$K_FATAL, "Too many parameters, surplus token '!AZ' (the qualifier '!AZ' takes no value)", aptr, l_prev)
-						: STS$K_FATAL;
-
-				return	(clictx->opts & CLI$M_OPSIGNAL)
-					? $LOG_FAO(STS$K_FATAL, "Value '!AZ' must follow '=' of the qualifier '!AZ' (write !AZ=!AZ)", aptr, l_prev, l_prev, aptr)
-					: STS$K_FATAL;
-				}
-
+		else					/* __cli$parse_params() gives qualifiers only	*/
 			return	(clictx->opts & CLI$M_OPSIGNAL)
 				? $LOG_FAO(STS$K_FATAL, "Too many parameters, surplus token '!AZ'", aptr)
 				: STS$K_FATAL;
-			}
 
 		/* Is there a '=' and a value ? */
 		if ( (vptr = strchr(aptr, '=')) )
@@ -993,6 +973,14 @@ const char	*l_cval;
 				return	status;
 			continue;
 			}
+
+		/*
+		 *  A CLI$K_OPT qualifier is a switch - given or not, it has no value ("/DETAIL=x", also "/DETAIL=").
+		 */
+		if ( (qsel->type == CLI$K_OPT) && vptr )
+			return	(clictx->opts & CLI$M_OPSIGNAL)
+				? $LOG_FAO(STS$K_FATAL, "Qualifier '!AD' takes no value, '!AZ' is not allowed", (int) (len + (aptr - argv[i])), argv[i], vptr)
+				: STS$K_FATAL;
 
 		/*
 		 *  A list qualifier: split "(a,b,c)" or "a,b,c" and record one item
@@ -1082,7 +1070,9 @@ const char	*l_cval;
 	return	STS$K_SUCCESS;
 }
 
-/* __CLI$PARSE_PARAMS - bind the positional parameters P1..P8 to the parameter table of the verb, validating the values; helper of __cli$parse() */
+/* __CLI$PARSE_PARAMS - split the words after the verb into the qualifiers and the positional parameters P1..P8, in any order
+** as the DCL does ("SET LLDP /DETAIL eth0" is "SET LLDP eth0 /DETAIL"); bind the parameters to the parameter table of the verb,
+** validating the values, and hand the qualifiers to __cli$parse_quals(); helper of __cli$parse() */
 static	int	__cli$parse_params(
 	CLI_CTX	*	clictx,
 	CLI_VERB	*verb,
@@ -1091,67 +1081,114 @@ static	int	__cli$parse_params(
 			)
 {
 CLI_PQDESC	*param;
-int		status, pi, qlog = clictx->opts & CLI$M_OPTRACE;
-char		l_canon[ASC$K_SZ + 1];
+int		status, pi, l_np = 0, l_nq = 0, l_slots = 0, qlog = clictx->opts & CLI$M_OPTRACE;
+char		l_canon[ASC$K_SZ + 1], **l_pv, **l_qv;
 const char	*l_cval;
 
+	for ( param = verb->params; param && param->pn; param++ )
+		l_slots++;
+
+	if ( !(l_pv = calloc(2 * (size_t) argc + 2, sizeof(char *))) )
+		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_FATAL, "Insufficient memory, errno=!SL", errno) : STS$K_FATAL;
+
+	l_qv = l_pv + argc + 1;
+
 	/*
-	 * Run firstly over parameters list and extract values
+	 * Sort the words.  A word which names a defined qualifier, affirmative or negated (/NOname, --noname), or is an
+	 * ambiguous abbreviation of some, is a qualifier.  Any other word takes the next free parameter, wherever it stands:
+	 * before, between or after the qualifiers.  A '/'-word which is no qualifier is a path (/tmp, /etc/passwd) when the
+	 * next free parameter is a FILE or a DEVICE, otherwise a mistyped qualifier; a "--name" which is none is always a
+	 * mistyped qualifier.  A word with no free parameter left is a surplus word.
 	 */
-	for ( pi = 0, param = verb->params; param && (pi < argc) && param->pn; param++, pi++ )
+	for ( int i = 0; i < argc; i++ )
 		{
-		/*
-		 * A token that names a defined qualifier, affirmative or negated (/NOname), is
-		 * not taken for a parameter's value: the positional scan stops and the token is
-		 * left to __cli$parse_quals(). So an optional parameter may be omitted in favour
-		 * of a qualifier - edit /csv, edit /nocsv - without the qualifier landing in the parameter.
-		 * A '/'-token whose name is NOT a qualifier - a path such as /etc/passwd,
-		 * longer than any qualifier name and so never a prefix of one - is not
-		 * matched, and is taken as the parameter's value.
-		 */
-		if ( argv[pi] )
+		char		*l_w = argv[i], *l_qn = NULL;
+		int		l_amb = 0, l_neg, l_qlen = 0;
+		CLI_PQDESC	*l_next = (l_np < l_slots) ? &verb->params[l_np] : NULL;
+
+		if ( l_w && (l_w[0] == '/') )
+			l_qn = l_w + 1;				/* /name			*/
+		else if ( l_w && (l_w[0] == '-') && (l_w[1] == '-') )
+			l_qn = l_w + 2;				/* --name			*/
+
+		if ( l_qn )
 			{
-			char	*l_qn = NULL;
-			int	l_amb = 0, l_neg;
+			char	*l_eq  = strchr(l_qn, '=');
 
-			if ( argv[pi][0] == '/' )
-				l_qn = argv[pi] + 1;			/* /name			*/
-			else if ( (argv[pi][0] == '-') && (argv[pi][1] == '-') )
-				l_qn = argv[pi] + 2;			/* --name			*/
+			l_qlen = l_eq ? (int) (l_eq - l_qn) : (int) strnlen(l_qn, ASC$K_SZ);
 
-			if ( l_qn )
+			/* A negated one too: /NOname in the place of an optional parameter (TheWorks 50-23) */
+			if ( s_cli$match_qual(verb, l_qn, l_qlen, &l_neg, &l_amb) || l_amb || !l_next )
 				{
-				char	*l_eq  = strchr(l_qn, '=');
-				int	l_qlen = l_eq ? (int) (l_eq - l_qn) : (int) strnlen(l_qn, ASC$K_SZ);
+				l_qv[l_nq++] = l_w;		/* __cli$parse_quals() reports an unknown one	*/
+				continue;
+				}
 
-				/* A negated one too: /NOname in the place of an optional parameter (TheWorks 50-23) */
-				if ( s_cli$match_qual(verb, l_qn, l_qlen, &l_neg, &l_amb) || l_amb )
-					break;
-
-				/* "--name" which is none of the verb's qualifiers is always a mistyped qualifier. So is a
-				** "/NAME", unless the pending parameter is a FILE or a DEVICE: then it is a path (/tmp,
-				** /home, /etc/passwd) and stays that parameter's value. A token which matches a
-				** qualifier, as an abbreviation too, was taken as the qualifier above.
-				*/
-				if ( (l_qlen > 0) && ((argv[pi][0] == '-') || ((param->type != CLI$K_FILE) && (param->type != CLI$K_DEVICE))) )
-					return	(clictx->opts & CLI$M_OPSIGNAL)
-						? $LOG_FAO(STS$K_FATAL, "Unrecognized qualifier '!AD'", l_qlen, l_qn)
-						: STS$K_FATAL;
+			if ( (l_qlen > 0) && ((l_w[0] == '-') || ((l_next->type != CLI$K_FILE) && (l_next->type != CLI$K_DEVICE))) )
+				{
+				free(l_pv);
+				return	(clictx->opts & CLI$M_OPSIGNAL)
+					? $LOG_FAO(STS$K_FATAL, "Unrecognized qualifier '!AD'", l_qlen, l_qn)
+					: STS$K_FATAL;
 				}
 			}
 
-		$IFTRACE(qlog, "P%d(%.*s)='%s'", param->pn, $ASC(&param->name), argv[pi] );
+		if ( l_next )
+			{
+			l_pv[l_np++] = l_w;
+			continue;
+			}
 
-		/* Validate the value against the parameter's declared type */
-		l_cval = argv[pi];
+		/* No free parameter.  After a qualifier written without '=' it may be a value without '=' ("/blocks 5"
+		** wants "/blocks=5"), unless that qualifier takes no value: a negated one or a CLI$K_OPT switch */
+		{
+		char		*l_prev = i ? argv[i - 1] : NULL;
+		CLI_PQDESC	*l_pq = NULL;
+		int		l_pneg = 0, l_pamb;
 
-		if ( argv[pi] && *argv[pi] )
+		if ( l_prev && ((l_prev[0] == '/') || ((l_prev[0] == '-') && (l_prev[1] == '-'))) && !strchr(l_prev, '=') )
+			{
+			const char	*l_pn = l_prev + ((l_prev[0] == '/') ? 1 : 2);
+
+			l_pq = s_cli$match_qual (verb, l_pn, (int) strnlen(l_pn, ASC$K_SZ), &l_pneg, &l_pamb);
+			}
+
+		free(l_pv);
+
+		if ( !(clictx->opts & CLI$M_OPSIGNAL) )
+			return	STS$K_FATAL;
+
+		if ( l_pq && (l_pneg || (l_pq->type == CLI$K_OPT)) )
+			return	$LOG_FAO(STS$K_FATAL, "Too many parameters, surplus token '!AZ' (the qualifier '!AZ' takes no value)", l_w ? l_w : "", l_prev);
+
+		if ( l_pq )
+			return	$LOG_FAO(STS$K_FATAL, "Value '!AZ' must follow '=' of the qualifier '!AZ' (write !AZ=!AZ)", l_w ? l_w : "", l_prev, l_prev, l_w ? l_w : "");
+
+		return	$LOG_FAO(STS$K_FATAL, "Too many parameters, surplus token '!AZ'", l_w ? l_w : "");
+		}
+		}
+
+	/*
+	 * Bind the parameter words to P1, P2 ... in their order, validating the values against the declared types
+	 */
+	for ( pi = 0, param = verb->params; pi < l_np; param++, pi++ )
+		{
+		$IFTRACE(qlog, "P%d(%.*s)='%s'", param->pn, $ASC(&param->name), l_pv[pi] );
+
+		l_cval = l_pv[pi];
+
+		if ( l_pv[pi] && *l_pv[pi] )
 			if ( !(1 & (status = __cli$val_check(clictx, param, &l_cval, l_canon))) )
+				{
+				free(l_pv);
 				return	status;
+				}
 
-		/* Put parameter's value into the CLI context */
 		if ( !(1 & (status = __cli$add_item2ctx (clictx, param->pn, param, l_cval, 0))) )
+			{
+			free(l_pv);
 			return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_FATAL, "Error inserting P!SL - !AD into CLI context area", param->pn, $ASC(&param->name)) : STS$K_FATAL;
+			}
 		}
 
 	/*
@@ -1161,10 +1198,15 @@ const char	*l_cval;
 	 * are re-checked by the CLI$M_REQUIRED loop of the __cli$parse_quals().
 	 */
 	if ( param && param->pn && (param->flag & CLI$M_REQUIRED) )
+		{
+		free(l_pv);
 		return	(clictx->opts & CLI$M_OPSIGNAL) ? $LOG_FAO(STS$K_FATAL, "Missing P!SL - !AD !!", param->pn, $ASC(&param->name)) : STS$K_FATAL;
+		}
 
-	/* Now we can extract qualifiers ... */
-	status = __cli$parse_quals(clictx, verb, argc - pi, argv + pi);
+	/* Now the qualifiers, in their order */
+	status = __cli$parse_quals(clictx, verb, l_nq, l_qv);
+
+	free(l_pv);
 
 	return	status;
 }

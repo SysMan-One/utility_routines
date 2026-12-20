@@ -3,7 +3,7 @@
 ## Programmer's Guide
 
     Order Number:       STARLET-PG-0171
-    Software Version:   STARLET Version 1.10.3
+    Software Version:   STARLET Version 1.10.4
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Programmer's Guide of Version 1.7.1.
     Date:               17-DEC-2026
@@ -2267,7 +2267,7 @@ typedef struct __cli__verb__ {
 | `CLI$K_NUM` | An unsigned number, decimal, `0x` hexadecimal or octal with a leading `0`; the whole token must be the number (no minus sign, no blank before it, no trailing text; a `+` before it is taken) and must fit 64 bits |
 | `CLI$K_DATE` | `dd-mm-yyyy`, optionally followed by a separator (`-`, a blank or `T`) and `hh:mm[:ss]`; the day is checked against the month, leap years included, and nothing may follow |
 | `CLI$K_IPV4`, `CLI$K_IPV6` | An address, checked with the scanner of `$SCAN_FAO` (`!%I`, `!%6`), so the rules are the same on every platform: IPv4 is four numbers 0..255 with dots and no leading zero (`01.2.3.4` is refused); IPv6 is a text form of RFC 4291 (`::`, `::1`, `2001:DB8::1`, `::ffff:1.2.3.4`), 1 to 4 hex digits in a group, no zone and no brackets. Since 1.9.10; before it the check was `inet_pton`, which on macOS also takes `12345::1` and `::ffff:0192.168.1.10` |
-| `CLI$K_OPT` | No value: a switch |
+| `CLI$K_OPT` | No value: a switch; `/name=x` fails the parse (since 1.10.4) |
 | `CLI$K_QSTRING` | Any text; not checked |
 | `CLI$K_UUID` | The canonical 36-character form |
 | `CLI$K_DEVICE` | A name under `/dev`, which must exist |
@@ -2391,7 +2391,7 @@ $ copyt copy a.dat --blocks=12x
 $ copyt copy a.dat b c
 %CLI_RTNS-F: Too many parameters, surplus token 'c'
 
-$ copyt copy a.dat /blocks 5
+$ copyt copy a.dat b.dat /blocks 5
 %CLI_RTNS-F: Value '5' must follow '=' of the qualifier '/blocks' (write /blocks=5)
 
 $ copyt copy a.dat --bogus
@@ -2471,7 +2471,8 @@ need for `__util$lookup_key` on a stored keyword any more.
 repeated, the *last* occurrence decides: `/LOG /NOLOG` is negated and `/NOLOG /LOG` is on. Since
 1.10.3 the value follows the same rule: after `/MTU=1 /MTU=2`, `__cli$get_value` gives 2. A list
 qualifier adds its elements on a repeat, and a `/NO` form drops the ones before it. `/NOMTU=5` is an
-error: a negated qualifier has no value.
+error: a negated qualifier has no value. Since 1.10.4 so is `/LOG=x` for a switch (`CLI$K_OPT`): it is
+given or not, and has no value.
 
 **`__cli$dispatch`** calls the `act_rtn` of the deepest verb matched, with the context and `act_arg`,
 and returns what it returns. An action routine has the signature `int (CLI_CTX *, void *)`.
@@ -2486,21 +2487,26 @@ and returns what it returns. An action routine has the signature `int (CLI_CTX *
   parameters`, also for a verb that has no parameters at all (it used to be ignored there).
   A verb that wants a sub-verb and gets none says `Too few arguments`.
 * **A qualifier is `/name` or `--name`.** A single `-name` is not a qualifier. A value follows an `=`:
-  `/blocks=12`. A space-separated value (`/blocks 12`) is not understood; `12` would be a surplus
-  token.
+  `/blocks=12`. A space-separated value (`/blocks 12`) is not the value of the qualifier: `12` is the
+  next free parameter, or a surplus token when none is free.
+* **Parameters and qualifiers in any order** (since 1.10.4), as in the DCL: `copy /nolog a.dat b.dat`
+  is `copy a.dat b.dat /nolog`. A word that is not a qualifier takes the next free parameter.
 * **`/NOname` is understood** for qualifiers declared `CLI$M_NEGATABLE`. A negated qualifier has no
   value.
+* **A switch (`CLI$K_OPT`) has no value** (since 1.10.4): `/LOG=x` and `/LOG=` are an error. A word
+  after it (`/LOG x`) is the next free parameter, or a surplus word when none is free.
 * **Lists:** `/tag=(a,b,c)` or `/tag=a,b,c`, for `CLI$M_LIST`.
 * **A path is a value, but only where a path is wanted.** A token that names a defined qualifier, also
-  in its negated form `/NOname` (since 1.10.2), stops the positional scan and is left to the qualifiers. So
+  in its negated form `/NOname` (since 1.10.2), is a qualifier, never a parameter. So
   `/notes` is `/NOTEST` when a negatable `TEST` exists; write such a path `./notes` or `//notes`. A token that begins with `/` and names none is
-  taken as the value of a pending parameter only if that parameter is `CLI$K_FILE` or `CLI$K_DEVICE`
+  taken as the value of the next free parameter only if that parameter is `CLI$K_FILE` or `CLI$K_DEVICE`
   (`/etc/passwd` for `source`); for any other parameter, or when all the slots are full, it is an
   `Unrecognized qualifier` error. An unknown `--name` is always an error: `copy a.dat --bogus` fails,
   and no longer makes `--bogus` the `target`.
-* **`/blocks 5` is an error with a message.** A value that follows a qualifier after a blank is not
-  taken as its value, and the parser says `Value '5' must follow '=' of the qualifier '/blocks'`.
-  Before 1.7.0 the message was a plain `Unrecognized token`.
+* **`/blocks 5` with all the parameters given is an error with a message.** A value that follows a
+  qualifier after a blank is not taken as its value, and the parser says `Value '5' must follow '='
+  of the qualifier '/blocks'`. Before 1.7.0 the message was a plain `Unrecognized token`. While a
+  parameter is free, `5` is that parameter (since 1.10.4, as in the DCL).
 * **Values are checked strictly.** `CLI$K_NUM` is an unsigned number whose every character is a digit
   and which fits; `CLI$K_DATE` checks the day against the month. `-5`, `12x` and `31-02-2026` are
   refused.
@@ -3036,8 +3042,8 @@ rule on messages and may print as they like.
 | `cli_features` | Defaults, negatable qualifiers with "last wins", value lists, `__cli$present`, required items |
 | `cli_help` | The built-in help detector: `/HELP`, `-h`, `--help` yes, a bare `help` no; `*clictx` zeroed on early failure |
 | `cli_nested` | `SHOW STATISTICS`: a sub-verb is looked up in its parent's list |
-| `cli_filepath` | `/etc/passwd` stays a value while a real qualifier still parses; a bare surplus token is reported |
-| `cli_negated` | Since 1.10.2: `/NOname` and `--noname` in the place of an optional parameter (first, in the middle, at the end), before a `CLI$K_FILE` and a `CLI$K_DEVICE` parameter (`/notes` with `/[NO]TEST` is the negated qualifier; `/notes/a.txt`, `./notes`, `//notes` stay paths), with value qualifiers and "last wins"; `/NODE` against a negated `/DE...`; a non-negatable qualifier with `/NO`, an ambiguous one and required parameters refused. Since 1.10.3: "last wins" for the value (`/MTU=1 /MTU=2`, a keyword), a list on a repeat, after `/NO` and empty, `/NO<name>=value` refused, the messages of `/NODETAIL eth0` and `/NOMTU=5` |
+| `cli_filepath` | `/etc/passwd` stays a value while a real qualifier still parses; a bare surplus token is reported; since 1.10.4 a word after a qualifier takes the free parameter |
+| `cli_negated` | Since 1.10.2: `/NOname` and `--noname` in the place of an optional parameter (first, in the middle, at the end), before a `CLI$K_FILE` and a `CLI$K_DEVICE` parameter (`/notes` with `/[NO]TEST` is the negated qualifier; `/notes/a.txt`, `./notes`, `//notes` stay paths), with value qualifiers and "last wins"; `/NODE` against a negated `/DE...`; a non-negatable qualifier with `/NO`, an ambiguous one and required parameters refused. Since 1.10.3: "last wins" for the value (`/MTU=1 /MTU=2`, a keyword), a list on a repeat, after `/NO` and empty, `/NO<name>=value` refused, the messages of `/NODETAIL eth0` and `/NOMTU=5`. Since 1.10.4: a switch (`CLI$K_OPT`) refuses `/DETAIL=x` and `--detail=`; `/DETAIL eth0` gives P1, parameters and qualifiers interleaved |
 | `tlv` | A full PDU round trip: header, word, longword, quadword, blocks, lookup, a missing tag |
 | `log_overflow` | An oversized record is truncated in bounds and its newline or zero lands inside the buffer; run under ASan |
 | `setlogfd` | The log goes to a given descriptor without seizing the standard streams; a negative descriptor is refused |

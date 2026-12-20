@@ -99,8 +99,13 @@ int main (void)
 	}
 	{
 	char *l_a[] = { "edit", "/csv", "stray" };
-	CHECK( !(1 & __cli$parse(s_cmds, 0, 3, l_a, &l_ctx)),
-		"a bare token after a qualifier must be rejected");
+	char *l_b[] = { "edit", "/csv", "one", "two" };
+	ASC	l_v;
+	CHECK( (1 & __cli$parse(s_cmds, 0, 3, l_a, &l_ctx)) && (1 & __cli$get_value(l_ctx, &s_params[0], &l_v)) && asc_eq(&l_v, "stray"),
+		"a word after a qualifier takes the free parameter, as in the DCL (1.10.4)");
+	__cli$cleanup(l_ctx);
+	CHECK( !(1 & __cli$parse(s_cmds, 0, 4, l_b, &l_ctx)),
+		"a word after a qualifier with no parameter left must be rejected");
 	__cli$cleanup(l_ctx);
 	}
 

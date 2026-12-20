@@ -3,7 +3,7 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.10.3
+    Software Version:   STARLET Version 1.10.4
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
     Date:               17-DEC-2026
@@ -50,6 +50,19 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.10.4
+
+Version 1.10.4 makes a `CLI$K_OPT` qualifier a pure switch: it is given or not, and it has no value. `/DETAIL=x`
+(and `/DETAIL=`, `--detail=x`) now fails the parse with `STS$K_FATAL` ("takes no value"); before, the value was
+stored and not checked. A word after a `CLI$K_OPT` qualifier when no parameter is free is reported as a surplus word, as
+after a negated qualifier. A program that read a value of a `CLI$K_OPT` qualifier must give it another type.
+
+Parameters and qualifiers may now stand in any order, as in the DCL: a word after a qualifier takes the next free
+parameter (`SET LLDP /DETAIL eth0` is `SET LLDP eth0 /DETAIL`, `COPY /NOCONFIRM a b` gives both parameters). Before,
+the scan of the parameters stopped at the first qualifier, and a word after it failed the parse. Every command
+line that parsed before parses the same way; only lines that failed may now parse. Hence `/blocks 5` is an error
+only when no parameter is free; otherwise 5 is the parameter, as in the DCL. See rules 6 and 7 of Section 4.4.
 
 ## Changes in Version 1.10.3
 
@@ -7215,7 +7228,7 @@ skipped). In the table, "error" is `STS$K_ERROR`.
 | `CLI$K_NUM` | 3 | An unsigned number: `strtoull` with base 0 must consume all the text, with no range error: decimal, octal (leading 0) and hexadecimal (leading 0x or 0X). A leading `+` is taken (`+5`). A minus sign or a leading blank (a space, a tab, a CR, a LF, a VT or a FF) is an error. With `CLI$M_OPSIGNAL` the refusal says what is expected: `Value '12x' is not a number: expected an unsigned decimal number, a hexadecimal one with 0x or an octal one with a leading 0`; a number of more than 64 bits: `Value '...' is out of range: an unsigned number of at most 64 bits is expected` |
 | `CLI$K_IPV4` | 4 | `!%I` of `$SCAN_FAO` must take all the text: four decimal numbers 0..255 with dots, no leading zero (`01.2.3.4` is an error), nothing before or after. With `CLI$M_OPSIGNAL` the refusal is `Value '01.2.3.4' is not an IPv4 address: expected four decimal numbers 0..255 with dots, no leading zeros` |
 | `CLI$K_IPV6` | 5 | `!%6` of `$SCAN_FAO` must take all the text: an IPv6 address in the text forms of RFC 4291 (`::`, `::1`, `2001:DB8::1`, `::ffff:1.2.3.4`; hex digits in either case), 1 to 4 hex digits in a group, no leading zero in the IPv4 part, no zone (`%eth0`), no brackets. The rules are the same on every platform (the `inet_pton` of macOS is laxer). With `CLI$M_OPSIGNAL` the refusal is `Value '...' is not an IPv6 address: expected the text form of RFC 4291, 1 to 4 hex digits in a group` |
-| `CLI$K_OPT` | 7 | None; a flag. A value, if given, is stored and not checked |
+| `CLI$K_OPT` | 7 | None; a switch. A value (`=x`) fails the parse (since 1.10.4; before, it was stored and not checked) |
 | `CLI$K_QSTRING` | 8 | None. The quotes, if any, are part of the text; the shell removes them first |
 | `CLI$K_UUID` | 9 | Exactly 36 characters in the form 8-4-4-4-12 of hexadecimal digits |
 | `CLI$K_DEVICE` | 0xA | `stat()` of `/dev/<value>` must succeed; a value that already begins with `/dev/` is used as it is |
@@ -7278,22 +7291,24 @@ compared with the verbs. `ASC$K_SZ` (255) is the size of the container of a valu
    (see Section 4.6).
 5. If the verb has a sub-verb table (`next`), the next word is matched against that table, by
    rule 3. Otherwise the following words are bound to the parameters in the order of the table.
-6. A parameter takes the next word, with these exceptions: the scan of the parameters stops at a
-   word that is a qualifier of the verb (`/name` or `--name`, whether or not it is shortened, even
-   if ambiguous), matched by rule 8, so the negated form `/NOname` of a `CLI$M_NEGATABLE` qualifier
-   too (since 1.10.2). So an optional parameter can be omitted in favour of a qualifier. For a
-   `CLI$K_FILE` or `CLI$K_DEVICE` parameter this means that a one-component root path such as
-   `/notes` is the negated qualifier `/NOTEST` if a negatable `TEST` exists; write it `./notes` or `//notes`. A word that
-   begins with `--` and is none of the qualifiers of the verb is an error (`Unrecognized
-   qualifier`), always. So is a word that begins with `/` and matches no qualifier - unless the
-   parameter waiting for a value is of the type `CLI$K_FILE` or `CLI$K_DEVICE`: then the word is a
-   path (`/tmp`, `/etc/passwd`) and becomes the value of that parameter. A mistyped
-   qualifier is therefore never taken as a value of a text parameter.
-7. The rest of the words must be qualifiers. A word that is not a qualifier (it does not start with `/`
-   or `--`) fails the parse with `STS$K_FATAL`. If it follows a qualifier that was written without
-   `=`, the message says that the value must follow `=` (`/blocks 5` is an error, `/blocks=5` is
-   right); otherwise it is "Too many parameters", a surplus word. Since 1.10.3 a word after a
-   negated qualifier is a surplus word too: a negated qualifier has no value.
+6. Parameters and qualifiers may stand in any order, as in the DCL (since 1.10.4; before, the
+   parameters had to come first): `SET LLDP /DETAIL eth0` is `SET LLDP eth0 /DETAIL`. A word that is a
+   qualifier of the verb (`/name` or `--name`, whether or not it is shortened, even if ambiguous),
+   matched by rule 8, so the negated form `/NOname` of a `CLI$M_NEGATABLE` qualifier too (since 1.10.2),
+   is a qualifier. Any other word takes the next free parameter, in the order of the table. So an
+   optional parameter can be omitted in favour of a qualifier. For a `CLI$K_FILE` or `CLI$K_DEVICE`
+   parameter this means that a one-component root path such as `/notes` is the negated qualifier
+   `/NOTEST` if a negatable `TEST` exists; write it `./notes` or `//notes`. A word that begins with `--`
+   and is none of the qualifiers of the verb is an error (`Unrecognized qualifier`), always. So is a
+   word that begins with `/` and matches no qualifier - unless the next free parameter is of the type
+   `CLI$K_FILE` or `CLI$K_DEVICE`: then the word is a path (`/tmp`, `/etc/passwd`) and becomes the
+   value of that parameter. A mistyped qualifier is therefore never taken as a value of a text parameter.
+7. A word that is not a qualifier when no parameter is free fails the parse with `STS$K_FATAL`. If it
+   follows a qualifier that was written without `=`, the message says that the value must follow `=`
+   (`/blocks 5` with all the parameters given is an error, `/blocks=5` is right); otherwise it is
+   "Too many parameters", a surplus word. A word after a negated qualifier (since 1.10.3) or after a
+   `CLI$K_OPT` switch (since 1.10.4) is a surplus word too: neither has a value. While a parameter is
+   free, a word after a qualifier is that parameter, as in the DCL: `/blocks 5` makes 5 the parameter.
 8. A qualifier is `/name`, `--name`, `/name=value` or `--name=value`. The name is matched with
    the table of the verb: an exact name wins; otherwise a prefix that fits one qualifier is
    accepted; a prefix that fits several fails with `STS$K_FATAL`. If nothing matches and the name
@@ -7311,7 +7326,8 @@ compared with the verbs. `ASC$K_SZ` (255) is the size of the container of a valu
     a list (`/TAG`, `/TAG=`, `/TAG=()`) adds nothing to elements that stand; alone it is an empty value.
     A negated qualifier takes no value: `/NO<name>=value` fails with `STS$K_FATAL` (before 1.10.3 the
     value was dropped silently). A word after a negated qualifier is reported as a surplus word, not as a
-    value without `=`.
+    value without `=`. A `CLI$K_OPT` qualifier takes no value either: `/name=value` fails with `STS$K_FATAL`
+    (since 1.10.4).
 11. After the words are consumed, every qualifier and parameter with `CLI$M_REQUIRED` that is absent fails the
     parse with `STS$K_FATAL`.
 12. A verb that has neither parameters nor qualifiers takes no words after it: a surplus word fails
