@@ -11,6 +11,9 @@
 **	an ambiguous negated abbreviation; required parameters; a sub-verb; the GNU form --no<name>; a FILE and a DEVICE
 **	parameter, and the price of the fix: a one-component root path "/no<prefix of a negatable qualifier>" ("/notes"
 **	with /[NO]TEST) is that qualifier negated, "/notes/a.txt", "./notes" and "//notes" stay paths.
+**	StarLet 1.10.3 (TheWorks 51-1, 51-2): "last wins" for the value (__cli$get_value, __cli$get_keyword) as for the
+**	state; a list qualifier adds its elements on a repeat, a /NO<name> drops them and the next affirmative drops the
+**	/NO<name>; "/NO<name>=value" is refused; "/NODETAIL eth0" is a surplus word ("/DETAIL eth0" keeps the '=' hint).
 **
 **  MODULE:  test_cli_negated.c
 **--
@@ -18,11 +21,22 @@
 #define __MODULE__ "NEGQ$"
 
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#ifndef	_WIN32
+#include <unistd.h>
+#endif
 #include "test_harness.h"
 #include "utility_routines.h"
 #include "cli_routines.h"
 
-/* SET LLDP [port] [chassis] /[NO]SYSTEM_NAME=s /[NO]MTU=n /[NO]DETAIL /NODE=s /LOG /[NO]VERBOSE /[NO]VERSION */
+/* SET LLDP [port] [chassis] /[NO]SYSTEM_NAME=s /[NO]MTU=n /[NO]DETAIL /NODE=s /LOG /[NO]VERBOSE /[NO]VERSION
+**	/[NO]TAG=(s,...) /MODE=kwd */
+static CLI_KEYWORD s_modes [] = {
+	{ .name={$ASCINI("fast")}, .val=1 },
+	{ .name={$ASCINI("slow")}, .val=2 },
+	{ .name={0} }
+};
 static CLI_PQDESC s_lldp_params [] = {
 	{ .name={$ASCINI("port")},    .type=CLI$K_QSTRING, .pn=CLI$K_P1 },
 	{ .name={$ASCINI("chassis")}, .type=CLI$K_QSTRING, .pn=CLI$K_P2 },
@@ -36,8 +50,12 @@ static CLI_PQDESC s_lldp_quals [] = {
 	{ .name={$ASCINI("log")},         .type=CLI$K_OPT,     .pn=CLI$K_QUAL },
 	{ .name={$ASCINI("verbose")},     .type=CLI$K_OPT,     .pn=CLI$K_QUAL, .flag=CLI$M_NEGATABLE },
 	{ .name={$ASCINI("version")},     .type=CLI$K_OPT,     .pn=CLI$K_QUAL, .flag=CLI$M_NEGATABLE },
+	{ .name={$ASCINI("tag")},         .type=CLI$K_QSTRING, .pn=CLI$K_QUAL, .flag=CLI$M_NEGATABLE | CLI$M_LIST },
+	{ .name={$ASCINI("mode")},        .type=CLI$K_KWD,     .pn=CLI$K_QUAL, .kwd=s_modes },
 	{ .name={0} }
 };
+#define	Q_TAG		(&s_lldp_quals[7])
+#define	Q_MODE		(&s_lldp_quals[8])
 #define	Q_SYSNAME	(&s_lldp_quals[0])
 #define	Q_MTU		(&s_lldp_quals[1])
 #define	Q_DETAIL	(&s_lldp_quals[2])
@@ -122,6 +140,20 @@ static int s_value (void *a_ctx, CLI_PQDESC *a_pq, const char *a_val)
 
 #define	ARGC(a)	((int) (sizeof(a) / sizeof(a[0])))
 
+/* The values of a list qualifier, in turn, joined by ',' (drains the cursor); "" if none */
+static const char *s_list (void *a_ctx, CLI_PQDESC *a_pq, char *a_buf, size_t a_sz)
+{
+	ASC	l_v;
+	size_t	l_n = 0;
+
+	a_buf[0] = '\0';
+
+	while ( 1 & __cli$get_value(a_ctx, a_pq, &l_v) )
+		l_n += (size_t) snprintf(a_buf + l_n, a_sz - l_n, "%s%.*s", l_n ? "," : "", (int) l_v.len, (char *) l_v.sts);
+
+	return	a_buf;
+}
+
 int main (void)
 {
 	void	*l_ctx;
@@ -195,6 +227,88 @@ int main (void)
 	char *l_a[] = { "set", "lldp", "eth0", "ch1", "/nodetail" };
 	CHECK( s_parse(ARGC(l_a), l_a, &l_ctx), "'set lldp eth0 ch1 /nodetail' must parse");
 	CHECK( s_value(l_ctx, &s_lldp_params[1], "ch1") && (2 == s_state(l_ctx, Q_DETAIL)), "P2 ch1 and a negated /detail");
+	__cli$cleanup(l_ctx);
+	}
+
+	/* 1.10.3: "last wins" for the value too (TheWorks 51-2) */
+	{
+	char *l_a[] = { "set", "lldp", "/mtu=1500", "/mtu=9000" };
+	CHECK( s_parse(ARGC(l_a), l_a, &l_ctx) && s_value(l_ctx, Q_MTU, "9000"), "'/mtu=1500 /mtu=9000': the value is 9000");
+	CHECK( s_value(l_ctx, Q_MTU, "9000"), "a second __cli$get_value() gives 9000 again");
+	__cli$cleanup(l_ctx);
+	}
+	{
+	char *l_a[] = { "set", "lldp", "/mtu=1500", "/nomtu", "/mtu=9000" };
+	CHECK( s_parse(ARGC(l_a), l_a, &l_ctx) && (1 == s_state(l_ctx, Q_MTU)) && s_value(l_ctx, Q_MTU, "9000"),
+		"'/mtu=1500 /nomtu /mtu=9000': affirmative, 9000");
+	__cli$cleanup(l_ctx);
+	}
+	{
+	char *l_a[] = { "set", "lldp", "/mtu=1500", "/nomtu" };
+	ASC	l_v;
+	CHECK( s_parse(ARGC(l_a), l_a, &l_ctx) && (2 == s_state(l_ctx, Q_MTU)), "'/mtu=1500 /nomtu': negated");
+	CHECK( STS$K_WARN == __cli$get_value(l_ctx, Q_MTU, &l_v), "... and no value is left (empty value, STS$K_WARN)");
+	__cli$cleanup(l_ctx);
+	}
+	{
+	char *l_a[] = { "set", "lldp", "/mode=fast", "/mode=sl" };
+	CLI_KEYWORD *l_k = NULL;
+	CHECK( s_parse(ARGC(l_a), l_a, &l_ctx) && s_value(l_ctx, Q_MODE, "slow"), "'/mode=fast /mode=sl': the value is slow");
+	CHECK( (1 & __cli$get_keyword(l_ctx, Q_MODE, NULL, &l_k)) && l_k && (2 == l_k->val), "__cli$get_keyword(NULL) gives slow too");
+	__cli$cleanup(l_ctx);
+	}
+
+	/* A list: a repeat adds its elements; /NO<name> drops what came before; the next affirmative drops the /NO<name> */
+	{
+	char	l_b[128];
+	char *l_a[] = { "set", "lldp", "/tag=(a,b)", "/tag=c" };
+	char *l_c[] = { "set", "lldp", "/tag=(a,b)", "/notag" };
+	char *l_d[] = { "set", "lldp", "/tag=(a,b)", "/notag", "/tag=c" };
+	char *l_e[] = { "set", "lldp", "/notag", "/tag" };
+	CHECK( s_parse(ARGC(l_a), l_a, &l_ctx) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), "a,b,c"), "'/tag=(a,b) /tag=c' gives a,b,c");
+	__cli$cleanup(l_ctx);
+	CHECK( s_parse(ARGC(l_c), l_c, &l_ctx) && (2 == s_state(l_ctx, Q_TAG)) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), ""),
+		"'/tag=(a,b) /notag': negated, no element left");
+	__cli$cleanup(l_ctx);
+	CHECK( s_parse(ARGC(l_d), l_d, &l_ctx) && (1 == s_state(l_ctx, Q_TAG)) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), "c"),
+		"'/tag=(a,b) /notag /tag=c' gives c only");
+	__cli$cleanup(l_ctx);
+	CHECK( s_parse(ARGC(l_e), l_e, &l_ctx) && (1 == s_state(l_ctx, Q_TAG)), "'/notag /tag': affirmative");
+	__cli$cleanup(l_ctx);
+	}
+	{
+	char	l_b[128];
+	char *l_a[] = { "set", "lldp", "/notag", "/tag=()" };
+	char *l_c[] = { "set", "lldp", "/tag=a", "/notag", "/tag=()" };
+	char *l_d[] = { "set", "lldp", "/tag", "/tag=a" };
+	char *l_e[] = { "set", "lldp", "/tag=(a,b)", "/tag", "/tag=c" };
+	char *l_f[] = { "set", "lldp", "/tag=a", "/tag=" };
+	CHECK( s_parse(ARGC(l_a), l_a, &l_ctx) && (1 == s_state(l_ctx, Q_TAG)), "'/notag /tag=()': present, affirmative");
+	__cli$cleanup(l_ctx);
+	CHECK( s_parse(ARGC(l_c), l_c, &l_ctx) && (1 == s_state(l_ctx, Q_TAG)) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), ""),
+		"'/tag=a /notag /tag=()': affirmative, no element");
+	__cli$cleanup(l_ctx);
+	CHECK( s_parse(ARGC(l_d), l_d, &l_ctx) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), "a"), "'/tag /tag=a' gives a (no empty item first)");
+	__cli$cleanup(l_ctx);
+	CHECK( s_parse(ARGC(l_e), l_e, &l_ctx) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), "a,b,c"), "'/tag=(a,b) /tag /tag=c' gives a,b,c");
+	__cli$cleanup(l_ctx);
+	CHECK( s_parse(ARGC(l_f), l_f, &l_ctx) && !strcmp(s_list(l_ctx, Q_TAG, l_b, sizeof(l_b)), "a"), "'/tag=a /tag=' keeps a");
+	__cli$cleanup(l_ctx);
+	}
+
+	/* "/NO<name>=value" is refused - the value was dropped silently (TheWorks 51-1) */
+	{
+	char *l_a[] = { "set", "lldp", "/nomtu=5" };
+	char *l_b[] = { "set", "lldp", "--nosystem_name=x" };
+	char *l_c[] = { "set", "lldp", "/nodetail=" };
+	char *l_d[] = { "set", "lldp", "eth0", "/notag=(a,b)" };
+	CHECK( !s_parse(ARGC(l_a), l_a, &l_ctx), "'/nomtu=5' must be refused");
+	__cli$cleanup(l_ctx);
+	CHECK( !s_parse(ARGC(l_b), l_b, &l_ctx), "'--nosystem_name=x' must be refused");
+	__cli$cleanup(l_ctx);
+	CHECK( !s_parse(ARGC(l_c), l_c, &l_ctx), "'/nodetail=' must be refused");
+	__cli$cleanup(l_ctx);
+	CHECK( !s_parse(ARGC(l_d), l_d, &l_ctx), "'/notag=(a,b)' must be refused");
 	__cli$cleanup(l_ctx);
 	}
 
@@ -339,6 +453,42 @@ int main (void)
 	CHECK( !s_parse(ARGC(l_c), l_c, &l_ctx), "'copy /noconfirm a b' must be refused (P1 missing)");
 	__cli$cleanup(l_ctx);
 	}
+
+#ifndef	_WIN32
+	/* The messages (1.10.3): a surplus word after a qualifier without a value; a value of a negated qualifier */
+	{
+	char	l_name[] = TEST$TMP "clineg-XXXXXX", l_log[2048];
+	int	l_fd;
+	ssize_t	l_n;
+	char *l_a[] = { "set", "lldp", "/nodetail", "eth0" };
+	char *l_b[] = { "set", "lldp", "/detail", "eth0" };
+	char *l_c[] = { "set", "lldp", "/mtu", "1500" };
+	char *l_d[] = { "set", "lldp", "/nomtu=5" };
+
+	CHECK( 0 <= (l_fd = mkstemp(l_name)), "mkstemp() of the log file");
+	__util$setlogfd(l_fd);
+	s_parse(ARGC(l_a), l_a, &l_ctx);
+	__cli$cleanup(l_ctx);
+	s_parse(ARGC(l_b), l_b, &l_ctx);
+	__cli$cleanup(l_ctx);
+	s_parse(ARGC(l_c), l_c, &l_ctx);
+	__cli$cleanup(l_ctx);
+	s_parse(ARGC(l_d), l_d, &l_ctx);
+	__cli$cleanup(l_ctx);
+	__util$setlogfd(2);
+	lseek(l_fd, 0, SEEK_SET);
+	l_n = read(l_fd, l_log, sizeof(l_log) - 1);
+	l_log[l_n > 0 ? l_n : 0] = '\0';
+	close(l_fd);
+	unlink(l_name);
+
+	CHECK( NULL != strstr(l_log, "surplus token 'eth0' (the qualifier '/nodetail' takes no value)"), "'/nodetail eth0': a surplus word");
+	CHECK( NULL != strstr(l_log, "Value 'eth0' must follow '=' of the qualifier '/detail'"), "'/detail eth0' (CLI$K_OPT stores a value): the '=' hint");
+	CHECK( NULL != strstr(l_log, "Value '1500' must follow '=' of the qualifier '/mtu'"), "'/mtu 1500': the value wants '='");
+	CHECK( NULL != strstr(l_log, "Negated qualifier '/nomtu' takes no value, '5' is not allowed"), "'/nomtu=5': refused with the reason");
+	CHECK( NULL == strstr(l_log, "must follow '=' of the qualifier '/nodetail'"), "no 'must follow =' for /nodetail any more");
+	}
+#endif
 
 	TEST_DONE();
 }

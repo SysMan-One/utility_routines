@@ -3,7 +3,7 @@
 ## Programmer's Guide
 
     Order Number:       STARLET-PG-0171
-    Software Version:   STARLET Version 1.10.2
+    Software Version:   STARLET Version 1.10.3
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Programmer's Guide of Version 1.7.1.
     Date:               17-DEC-2026
@@ -2468,7 +2468,10 @@ need for `__util$lookup_key` on a stored keyword any more.
 
 **`__cli$present`** says whether an item was given: `STS$K_SUCCESS` if so (`*state` carries
 `CLI$M_PRESENT`, and `CLI$M_NEGATED` for a `/NO` form), `STS$K_WARN` if not. If a qualifier is
-repeated, the *last* occurrence decides: `/LOG /NOLOG` is negated and `/NOLOG /LOG` is on.
+repeated, the *last* occurrence decides: `/LOG /NOLOG` is negated and `/NOLOG /LOG` is on. Since
+1.10.3 the value follows the same rule: after `/MTU=1 /MTU=2`, `__cli$get_value` gives 2. A list
+qualifier adds its elements on a repeat, and a `/NO` form drops the ones before it. `/NOMTU=5` is an
+error: a negated qualifier has no value.
 
 **`__cli$dispatch`** calls the `act_rtn` of the deepest verb matched, with the context and `act_arg`,
 and returns what it returns. An action routine has the signature `int (CLI_CTX *, void *)`.
@@ -3034,7 +3037,7 @@ rule on messages and may print as they like.
 | `cli_help` | The built-in help detector: `/HELP`, `-h`, `--help` yes, a bare `help` no; `*clictx` zeroed on early failure |
 | `cli_nested` | `SHOW STATISTICS`: a sub-verb is looked up in its parent's list |
 | `cli_filepath` | `/etc/passwd` stays a value while a real qualifier still parses; a bare surplus token is reported |
-| `cli_negated` | Since 1.10.2: `/NOname` and `--noname` in the place of an optional parameter (first, in the middle, at the end), before a `CLI$K_FILE` and a `CLI$K_DEVICE` parameter (`/notes` with `/[NO]TEST` is the negated qualifier; `/notes/a.txt`, `./notes`, `//notes` stay paths), with value qualifiers and "last wins"; `/NODE` against a negated `/DE...`; a non-negatable qualifier with `/NO`, an ambiguous one and required parameters refused |
+| `cli_negated` | Since 1.10.2: `/NOname` and `--noname` in the place of an optional parameter (first, in the middle, at the end), before a `CLI$K_FILE` and a `CLI$K_DEVICE` parameter (`/notes` with `/[NO]TEST` is the negated qualifier; `/notes/a.txt`, `./notes`, `//notes` stay paths), with value qualifiers and "last wins"; `/NODE` against a negated `/DE...`; a non-negatable qualifier with `/NO`, an ambiguous one and required parameters refused. Since 1.10.3: "last wins" for the value (`/MTU=1 /MTU=2`, a keyword), a list on a repeat, after `/NO` and empty, `/NO<name>=value` refused, the messages of `/NODETAIL eth0` and `/NOMTU=5` |
 | `tlv` | A full PDU round trip: header, word, longword, quadword, blocks, lookup, a missing tag |
 | `log_overflow` | An oversized record is truncated in bounds and its newline or zero lands inside the buffer; run under ASan |
 | `setlogfd` | The log goes to a given descriptor without seizing the standard streams; a negative descriptor is refused |

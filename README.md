@@ -105,7 +105,8 @@ straight into a build pipeline):
   `/`-paths staying parameter values while `/qualifiers` keep parsing.
 - **`test_cli_negated`** — a negated `/NOname` in the place of an optional
   parameter is a qualifier (1.10.2), `/NODE` stays `NODE`, a non-negatable
-  `/NOname` is refused.
+  `/NOname` is refused; a repeated qualifier gives its last value, `/NOname=value`
+  is refused, a word after `/NOname` is a surplus word (1.10.3).
 - **`test_fao_addr`** — the `!%M`/`!%I`/`!%6`/`!%U` address directives, RFC 5952
   corner cases, byte parity with `inet_ntop`.
 - **`test_log_prefix`** — the cached log-record prefix stays byte-identical to the

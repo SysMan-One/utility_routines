@@ -345,13 +345,17 @@
 #					(/NO<name>, --no<name>) in the place of an optional parameter is a qualifier - it was
 #					"Unrecognized qualifier" ("SET LLDP /NOSYSTEM_NAME"), or the value of a FILE/DEVICE parameter.
 #					tests/test_cli_negated.c (and its allocation sweep test_cli_negated_nomem).  The manuals en/ru.
+#		19-DEC-2026	RRL	VERSION -> 1.10.3 (TheWorks 51-1, 51-2). cli_routines.c X.00-17ECO07: a repeated qualifier -
+#					"last wins" for the value as for the state (__cli$get_value gave the first); a list adds its
+#					elements on a repeat, /NO<name> drops them; "/NO<name>=value" refused (was dropped silently);
+#					"/NODETAIL eth0" - a surplus word, not "Value must follow '='".  tests/test_cli_negated.c.
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.10.2 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.10.3 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.

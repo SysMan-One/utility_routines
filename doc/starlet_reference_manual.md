@@ -3,7 +3,7 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.10.2
+    Software Version:   STARLET Version 1.10.3
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
     Date:               17-DEC-2026
@@ -50,6 +50,18 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.10.3
+
+Version 1.10.3 makes the parse of a repeated or negated qualifier follow the DCL (TheWorks 51-1, 51-2); see
+rules 7 and 10 of Section 4.4. When a qualifier is repeated, the last occurrence now gives the value as well as
+the state: after `/MTU=1 /MTU=2`, `__cli$get_value` gives 2 (it gave 1), and after `/MODE=fast /MODE=slow`
+`__cli$get_keyword` gives slow. A `CLI$M_LIST`
+qualifier still adds its elements on a repeat, but a `/NO<name>` drops the elements before it, and the next
+affirmative occurrence drops the `/NO<name>`. An empty list (`/TAG=()`) is a present, affirmative qualifier with
+an empty value (it was absent). `/NO<name>=value` fails the parse: a negated qualifier has no value, and the value
+was dropped without a word. A word after a negated qualifier (`SET LLDP /NODETAIL eth0`) is reported as a surplus
+word, not as a value that must follow `=`. A `CLI$M_REQUIRED` list qualifier given as `/TAG=()` now counts as given. A program that kept its own "last wins" can drop it.
 
 ## Changes in Version 1.10.2
 
@@ -7187,8 +7199,8 @@ typedef struct __cli_ctx__ {
 ```
 
 The context is built by `__cli$parse`. A program does not write to it. `avlist` holds one item per
-parameter and one per qualifier occurrence (and one per element of a list qualifier), in the order
-of the command line. The state flags are in Section 4.3.
+parameter and one per qualifier - its last occurrence (since 1.10.3) - or one per element of a list qualifier
+since its last `/NO<name>`, in the order of the command line. The state flags are in Section 4.3.
 
 ## 4.2 Value Types
 
@@ -7280,7 +7292,8 @@ compared with the verbs. `ASC$K_SZ` (255) is the size of the container of a valu
 7. The rest of the words must be qualifiers. A word that is not a qualifier (it does not start with `/`
    or `--`) fails the parse with `STS$K_FATAL`. If it follows a qualifier that was written without
    `=`, the message says that the value must follow `=` (`/blocks 5` is an error, `/blocks=5` is
-   right); otherwise it is "Too many parameters", a surplus word.
+   right); otherwise it is "Too many parameters", a surplus word. Since 1.10.3 a word after a
+   negated qualifier is a surplus word too: a negated qualifier has no value.
 8. A qualifier is `/name`, `--name`, `/name=value` or `--name=value`. The name is matched with
    the table of the verb: an exact name wins; otherwise a prefix that fits one qualifier is
    accepted; a prefix that fits several fails with `STS$K_FATAL`. If nothing matches and the name
@@ -7290,8 +7303,15 @@ compared with the verbs. `ASC$K_SZ` (255) is the size of the container of a valu
 9. A value of a `CLI$M_LIST` qualifier is split at commas; one optional pair of parentheses is
    removed. Each element is checked and stored as an item of its own, up to 254 bytes each. A comma
    inside quotes is not protected.
-10. When a qualifier is repeated, each occurrence is stored. `__cli$present` reports the last one.
-    `__cli$get_value` returns the first one (or, for a list, the occurrences in turn).
+10. When a qualifier is repeated, the last occurrence wins (since 1.10.3): `__cli$present`,
+    `__cli$get_value` and `__cli$get_keyword` all report it (`/MTU=1 /MTU=2` gives 2, `/MODE=fast
+    /MODE=slow` gives slow; before 1.10.3 the value was the first). A `CLI$M_LIST` qualifier adds its elements on a repeat
+    (`/TAG=a /TAG=b` gives a, then b), but a `/NO<name>` drops what came before it, and the next
+    affirmative occurrence drops the `/NO<name>` (`/TAG=a /NOTAG /TAG=c` gives c). An empty occurrence of
+    a list (`/TAG`, `/TAG=`, `/TAG=()`) adds nothing to elements that stand; alone it is an empty value.
+    A negated qualifier takes no value: `/NO<name>=value` fails with `STS$K_FATAL` (before 1.10.3 the
+    value was dropped silently). A word after a negated qualifier is reported as a surplus word, not as a
+    value without `=`.
 11. After the words are consumed, every qualifier and parameter with `CLI$M_REQUIRED` that is absent fails the
     parse with `STS$K_FATAL`.
 12. A verb that has neither parameters nor qualifiers takes no words after it: a surplus word fails
@@ -7473,7 +7493,7 @@ int __cli$get_value (CLI_CTX *clictx, CLI_PQDESC *pq, ASC *val);
 
 The routine searches the item list for `pq` (by address). If it finds an item:
 
-- For an ordinary item, it returns the first occurrence.
+- For an ordinary item, it returns the last occurrence (since 1.10.3 the parse keeps only that one; before, it returned the first).
 - For a `CLI$M_LIST` qualifier, it returns the next element that was not returned before, and marks
   it as consumed. Call it in a loop until it fails to read all the elements.
 - If the stored value has length zero (a flag such as `/VERBOSE`, a negated qualifier, or `/Q=`), the
