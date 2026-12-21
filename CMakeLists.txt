@@ -356,13 +356,18 @@
 #		20-DEC-2026	RRL	VERSION -> 1.10.5. cli_routines.c X.00-17ECO09: "last wins" for a list too, as in the DCL
 #					("/TAG=(a,b) /TAG=c" is c, it was a, b, c; "/TAG=a /TAG" - no element, it kept a).
 #					tests/test_cli_negated.c.  The manuals en/ru.
+#		21-DEC-2026	RRL	VERSION -> 1.11.0 (TheWorks 49-68, 49-76). utility_routines.h: FAO$_NARG/FAO$_EACH count by
+#					__VA_OPT__ where it works (a strict -std=c11 build counted "$LOG_FAO(sev, text)" as one
+#					empty parameter); ILE2, ILE3, EMSG_RECORD, EMSG_RECORD_DESC, KWDENT, OPTS, SYM_REC naturally
+#					aligned (pack 8): a static table of them did not link on macOS arm64 - their layout changes.
+#					tests/test_layout.c (strict C11).  The manuals en/ru.
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.10.5 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.11.0 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.
@@ -549,6 +554,16 @@ if (BUILD_TESTING)
 	# The tables too, not only the engine this processor gets
 	add_test (NAME crc32_software COMMAND test_crc32)
 	set_tests_properties (crc32_software PROPERTIES ENVIRONMENT "STARLET_CRC32=SOFTWARE")
+
+	# 1.11.0 (TheWorks 49-68, 49-76): the FAO argument count and the layout of the structures with pointers, built in
+	# strict ISO C11 - the GNU comma elision does not apply there, and a static table with a pointer at an odd offset
+	# does not link on macOS arm64.  Not MSVC: its preprocessor is checked by its own job.
+	if (NOT MSVC)
+		add_executable (test_layout tests/test_layout.c)
+		set_target_properties (test_layout PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+		target_link_libraries (test_layout starlet)
+		add_test (NAME layout COMMAND test_layout)
+	endif()
 
 	# 1.9.2: the allocation sweep of the CLI parser - each CLI test built once more, its parses recorded and, at the
 	# exit, repeated with every allocation of each made to fail in turn (tests/nomem.c, tests/cli_nomem.c): a parse

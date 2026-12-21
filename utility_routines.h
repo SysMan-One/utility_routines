@@ -123,6 +123,13 @@
 **	 8-DEC-2026	RRL	1.10.0 (cont.): the crash dump - __util$logcrash(), __util$logring_thread(), UTIL$_LOGOFF,
 **				UTIL$_LOGCRASH, UTIL$_LOGCLOSED; UTIL$LOGSTAT ringfail/ringfailoctets, internal, closed, dumped/dumpoctets.
 **	 9-DEC-2026	RRL	1.10.1: SIGTRAP is a fatal signal of the crash dump too.
+**	21-DEC-2026	RRL	1.11.0 (TheWorks 49-68, 49-76): FAO$_NARG()/FAO$_EACH() count by __VA_OPT__ where the compiler has
+**				it (GCC 8+, a recent Clang, C23): in a strict ISO mode (-std=c11, CMAKE_C_EXTENSIONS=OFF) the GNU
+**				", ##__VA_ARGS__" keeps its comma, and $LOG_FAO(sev, "text") with no parameter counted 1 and
+**				passed an empty one.  The structures with pointers - ILE2, ILE3, EMSG_RECORD, EMSG_RECORD_DESC,
+**				KWDENT, OPTS, SYM_REC - are naturally aligned (pack 8 inside the pack 1 of this header): a
+**				pointer at an odd offset of a static initialized table does not link on macOS arm64.  Their
+**				layout changes: rebuild what uses them (the library is static, a program is built against it).
 **
 */
 
@@ -366,6 +373,7 @@ time_t	now;
  * Item List Element
  *
  */
+#pragma	pack	(push, 8)		/* pointers inside: natural alignment (1.11.0, TheWorks 49-76)	*/
 typedef	struct	__ile2	{
 	unsigned short	code,	/* Item List Element code	*/
 			len;	/* Length of data		*/
@@ -387,6 +395,7 @@ typedef	struct	__ile3	{
 		char *	ptr;	/* An address of buffer to accept data */
 	unsigned short * retlen;/* An actual length of the data returned in the buffer */
 } ILE3;
+#pragma	pack	(pop)
 
 
 /* Macros to initialize Item List with a given values */
@@ -539,6 +548,7 @@ enum	{
 
 
 
+#pragma	pack	(push, 8)		/* pointers inside: natural alignment (1.11.0, TheWorks 49-76)	*/
 typedef	struct __emsg_record__	{
 		//EMSG_STS	sts;
 		int		sts;				/* Message number, LONGWORD*/
@@ -574,6 +584,7 @@ typedef struct __emsg_record_desc__ {
 		struct __emsg_record__	*msgrec;		/* An address of the message records */
 		const char		*facname;		/* A facility name, "HELP" - see __util$putmsg_fao() */
 } EMSG_RECORD_DESC;
+#pragma	pack	(pop)
 
 
 unsigned	__util$inimsg	(EMSG_RECORD_DESC *msgdsc);
@@ -732,9 +743,25 @@ unsigned	__util$logring_thread	(void);			/* An alternate stack for the crash dum
 #define	FAO$_E16(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p)	FAO$_C(a) FAO$_C(b) FAO$_C(c) FAO$_C(d) FAO$_C(e) FAO$_C(f) FAO$_C(g) FAO$_C(h) FAO$_C(i) FAO$_C(j) FAO$_C(k) FAO$_C(l) FAO$_C(m) FAO$_C(n) FAO$_C(o) FAO$_C(p)
 #define	FAO$_GET(_0,_1,_2,_3,_4,_5,_6,_7,_8,_9,_10,_11,_12,_13,_14,_15,_16,NAME,...)	NAME
 
-/* FAO$_NARG(): the number of parameters written, 0 to 16 */
+/*
+**  FAO$_NARG(): the number of parameters written, 0 to 16; FAO$_EACH(): each of them cast by FAO$_C().
+**  No parameter at all must give 0, so the comma after _0 goes away when __VA_ARGS__ is empty: by
+**  __VA_OPT__ where the preprocessor has it (GCC 8+, a recent Clang, C23), else by the GNU
+**  ", ##__VA_ARGS__".  The GNU form alone failed in a strict ISO mode (-std=c11): there GCC keeps the
+**  comma when the variable argument is the only parameter, FAO$_NARG() gave 1 and FAO$_E1() an empty
+**  argument (TheWorks 49-68).  FAO$_VAOPT is 1 when __VA_OPT__ works: the probe sees a comma only then.
+*/
+#define	FAO$_P3(a, b, c, ...)	c
+#define	FAO$_VAOPT_I(...)	FAO$_P3(__VA_OPT__(,), 1, 0, )
+#define	FAO$_VAOPT		FAO$_VAOPT_I(?)
+
+#if	FAO$_VAOPT
+#define	FAO$_NARG(...)	FAO$_GET(_0 __VA_OPT__(,) __VA_ARGS__, 16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0)
+#define	FAO$_EACH(...)	FAO$_GET(_0 __VA_OPT__(,) __VA_ARGS__, FAO$_E16,FAO$_E15,FAO$_E14,FAO$_E13,FAO$_E12,FAO$_E11,FAO$_E10,FAO$_E9,FAO$_E8,FAO$_E7,FAO$_E6,FAO$_E5,FAO$_E4,FAO$_E3,FAO$_E2,FAO$_E1,FAO$_E0)(__VA_ARGS__)
+#else
 #define	FAO$_NARG(...)	FAO$_GET(_0, ##__VA_ARGS__, 16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0)
 #define	FAO$_EACH(...)	FAO$_GET(_0, ##__VA_ARGS__, FAO$_E16,FAO$_E15,FAO$_E14,FAO$_E13,FAO$_E12,FAO$_E11,FAO$_E10,FAO$_E9,FAO$_E8,FAO$_E7,FAO$_E6,FAO$_E5,FAO$_E4,FAO$_E3,FAO$_E2,FAO$_E1,FAO$_E0)(__VA_ARGS__)
+#endif
 
 #ifndef	NDEBUG
 	#define $PUTMSG(sts, ...)		__util$putmsgd(sts, __MODULE__, __FUNCTION__ , __LINE__ , ## __VA_ARGS__)
@@ -2048,12 +2075,14 @@ inline static int __util$cmp_time(const struct timespec * time1, const struct ti
 #define OPTS$K_PWD	6		/* Parameter is password - don't show it*/
 
 
+#pragma	pack	(push, 8)		/* pointers inside: natural alignment (1.11.0, TheWorks 49-76)	*/
 typedef struct _opts	{
 		ASC	name;		/* Options name				*/
 		void *	ptr;		/* A pointer to buffer which will accept an option's value	*/
 		size_t	sz;		/* A size of target buffer		*/
 		int	type;		/* Value type, see OPTS$K_* constants	*/
 	} OPTS;
+#pragma	pack	(pop)
 
 #define	OPTS_NULL { {0, 0}, NULL, 0, 0}
 
@@ -2459,6 +2488,7 @@ int	srclen;
 #define	UTIL$K_LOOKUP_NCASE	(1 << 0)
 #define	UTIL$K_LOOKUP_ABBREV	(1 << 1)
 
+#pragma	pack	(push, 8)		/* pointers inside: natural alignment (1.11.0, TheWorks 49-76)	*/
 typedef	struct _kwdent
 {
 	ASC	kwd;									/* Keyword string, ASCIC */
@@ -2467,6 +2497,7 @@ typedef	struct _kwdent
 		void *	ptr;
 		};
 } KWDENT;
+#pragma	pack	(pop)
 
 inline	static	int	__util$lookup_key	(
 		const	char	*a_src,
@@ -2709,11 +2740,13 @@ unsigned short	l_n = (*srclen < *dstlen) ? *srclen : *dstlen;
 
 /* Follow stuff are for debug/development purpose only	*/
 
+#pragma	pack	(push, 8)		/* pointers inside: natural alignment (1.11.0, TheWorks 49-76)	*/
 typedef	struct __sym_rec__ {
 	unsigned long long	val;		/* binary value or mask		*/
 	unsigned char		len;
 			char	*sym;		/* ASCII counted string		*/
 } SYM_REC;
+#pragma	pack	(pop)
 
 
 

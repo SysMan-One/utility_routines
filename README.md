@@ -111,6 +111,9 @@ straight into a build pipeline):
   a repeated list qualifier gives the elements of its last occurrence (1.10.5).
 - **`test_fao_addr`** — the `!%M`/`!%I`/`!%6`/`!%U` address directives, RFC 5952
   corner cases, byte parity with `inet_ntop`.
+- **`test_layout`** — built in strict ISO C11: `FAO$_NARG()` is 0 with no parameter,
+  `$LOG_FAO` with none; the structures with pointers are naturally aligned and a
+  static table of ILE2, ILE3, KWDENT, OPTS and SYM_REC links (1.11.0).
 - **`test_log_prefix`** — the cached log-record prefix stays byte-identical to the
   historical rendering; the tid column matches the kernel's.
 - **`test_pattern_match`** — fixed vectors, a 500k-case fuzz against the former

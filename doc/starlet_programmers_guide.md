@@ -3,10 +3,10 @@
 ## Programmer's Guide
 
     Order Number:       STARLET-PG-0171
-    Software Version:   STARLET Version 1.10.5
+    Software Version:   STARLET Version 1.11.0
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Programmer's Guide of Version 1.7.1.
-    Date:               20-DEC-2026
+    Date:               21-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -449,6 +449,10 @@ Build and run it:
 cc -std=gnu11 -I/usr/local/include hello.c /usr/local/lib/libstarlet.a -o hello
 ./hello a b
 ```
+
+`-std=gnu11` is what CMake gives too. A strict ISO build (`-std=c11`, `CMAKE_C_EXTENSIONS OFF`) works
+since 1.11.0, but it hides the POSIX calls the header uses (`clock_gettime`, `strnlen`, `syscall`): define
+`_DEFAULT_SOURCE` before the first `#include`, or give `-D_DEFAULT_SOURCE`.
 
 It prints three records, and exits with status 1, because the last message was an error:
 

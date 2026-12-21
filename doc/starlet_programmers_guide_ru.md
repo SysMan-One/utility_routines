@@ -3,10 +3,10 @@
 ## Руководство программиста
 
     Номер издания:      STARLET-PG-0171-RUS
-    Версия программы:   STARLET Version 1.10.5
+    Версия программы:   STARLET Version 1.11.0
     Операционная среда: Linux, Windows, Android
     Правка:             Заменяет русское руководство программиста STARLET версии 1.7.1.
-    Дата:               20-DEC-2026
+    Дата:               21-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -456,6 +456,10 @@ int	l_sts;
 cc -std=gnu11 -I/usr/local/include hello.c /usr/local/lib/libstarlet.a -o hello
 ./hello a b
 ```
+
+`-std=gnu11` даёт и CMake. Строгая сборка ISO (`-std=c11`, `CMAKE_C_EXTENSIONS OFF`) работает с 1.11.0,
+но она прячет вызовы POSIX, которыми пользуется заголовок (`clock_gettime`, `strnlen`, `syscall`):
+определите `_DEFAULT_SOURCE` до первого `#include` или дайте `-D_DEFAULT_SOURCE`.
 
 Она печатает три записи и завершается со статусом 1, потому что последнее сообщение было ошибкой:
 

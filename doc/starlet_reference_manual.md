@@ -3,10 +3,10 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.10.5
+    Software Version:   STARLET Version 1.11.0
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
-    Date:               20-DEC-2026
+    Date:               21-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -50,6 +50,21 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.11.0
+
+Version 1.11.0 changes the layout of the structures that hold pointers: `ILE2`, `ILE3`, `EMSG_RECORD`,
+`EMSG_RECORD_DESC`, `KWDENT`, `OPTS` and `SYM_REC` are naturally aligned now (TheWorks 49-76). They were packed to
+one octet, like the rest of `utility_routines.h`, so a pointer could stand at an odd offset; a static initialized
+table of them (`static const OPTS s_opts[]`) then failed to link on macOS arm64. The fields and their order are the
+same, so source code does not change; rebuild what uses them (the library is static). `sizeof(OPTS)` is now 280 on a
+64-bit target (it was 276).
+
+`$LOG_FAO`, `$PUTMSG_FAO`, `$FAO` and `$SCAN_FAO` count their parameters right in a strict ISO build too
+(`-std=c11`, TheWorks 49-68): `FAO$_NARG` drops the comma of an empty list by `__VA_OPT__` where the preprocessor has
+it (GCC 8 or later, a recent Clang, C23); elsewhere the GNU form stays. The GNU form `, ##__VA_ARGS__` keeps the comma in a strict mode, and
+`$LOG_FAO(STS$K_INFO, "text")` with no parameter was counted as one empty parameter. A strict build must define
+`_DEFAULT_SOURCE`: the header uses POSIX calls.
 
 ## Changes in Version 1.10.5
 
@@ -195,7 +210,8 @@ Version 1.9.8 corrects four regression tests for macOS and MSYS2; the library is
 Note for macOS on arm64: `OPTS`, `SYM_REC`, `EMSG_RECORD` and `EMSG_RECORD_DESC` are packed
 (alignment 1), so a pointer member of a static, initialized table of them may be at an address that
 is not a multiple of 8, and the linker of Darwin refuses such a static address ("pointer not
-aligned") - fill the pointers at run time or use an automatic table.
+aligned") - fill the pointers at run time or use an automatic table. Since 1.11.0 they are naturally
+aligned, and such a table links.
 
 ## Changes in Version 1.9.7
 

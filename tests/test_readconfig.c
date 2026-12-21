@@ -66,9 +66,9 @@ static char	s_path [64];
 static int	s_ns, s_trace;
 static unsigned short	s_port;
 static ASC	s_logf;
-/* The addresses go in at run time (s_tblinit()): OPTS is packed (utility_routines.h, pack 1: alignment 1, 276 octets an
-** entry), so .ptr of a static table may be anywhere, and the linker of Darwin arm64 refuses a static pointer that is not
-** 8-aligned ("pointer not aligned in '__MergedGlobals'").
+/* The addresses go in at run time (s_tblinit()): up to 1.10.x OPTS was packed (pack 1: alignment 1, 276 octets an entry),
+** .ptr of a static table could be anywhere, and the linker of Darwin arm64 refused a static pointer that is not 8-aligned
+** ("pointer not aligned in '__MergedGlobals'").  Since 1.11.0 OPTS is naturally aligned (tests/test_layout.c checks it).
 */
 static OPTS	s_tbl [] = {
 		OPT("nserver", NULL,	0, OPTS$K_INT),
