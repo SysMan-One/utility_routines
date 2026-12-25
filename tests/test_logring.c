@@ -833,6 +833,8 @@ static	void	s_tty (void)
 {
 int	l_m, l_s, l_i, l_n = 5000;
 int64_t	l_t0, l_dt, l_max = 0;
+long long l_cnt = 0;
+const char *l_lp;
 UTIL$LOGSTAT l_st;
 READER	l_r;
 
@@ -866,7 +868,12 @@ READER	l_r;
 	close(l_s);
 	s_rdstop(&l_r);
 	close(l_m);
-	CHECK( 1 == s_count(l_r.b.p, "%UTILS-W-LOGLOST"), "the loss record came out on the terminal");
+	for ( l_lp = l_r.b.p ? l_r.b.p : ""; (l_lp = strstr(l_lp, "%UTILS-W-LOGLOST, ")); l_lp += 18 )
+		l_cnt += strtoll(l_lp + 18, NULL, 10);		/* Every loss episode: the pty frees room asynchronously,
+								** on a busy machine the ring drains in the loop and fills again	*/
+	CHECK( 1 <= s_count(l_r.b.p, "%UTILS-W-LOGLOST") && l_cnt == (long long) l_st.lost,
+		"the loss records came out on the terminal (%u), they count %lld = lost %llu",
+		s_count(l_r.b.p, "%UTILS-W-LOGLOST"), l_cnt, (unsigned long long) l_st.lost);
 	free(l_r.b.p);
 }
 
