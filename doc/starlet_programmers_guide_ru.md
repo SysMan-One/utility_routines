@@ -3,10 +3,10 @@
 ## Руководство программиста
 
     Номер издания:      STARLET-PG-0171-RUS
-    Версия программы:   STARLET Version 1.11.0
+    Версия программы:   STARLET Version 1.11.1
     Операционная среда: Linux, Windows, Android
     Правка:             Заменяет русское руководство программиста STARLET версии 1.7.1.
-    Дата:               21-DEC-2026
+    Дата:               25-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -379,8 +379,8 @@ target_link_libraries(hello PRIVATE StarLet::starlet)
 ```
 
 Если вы установили в личный префикс, скажите CMake, где искать: `-DCMAKE_PREFIX_PATH=$HOME/stuff`.
-Импортируемая цель `StarLet::starlet` приносит с собой каталог заголовков. В Windows она приносит
-также `ws2_32`.
+Импортируемая цель `StarLet::starlet` приносит с собой каталог заголовков. В Linux, macOS и других
+системах POSIX она приносит также библиотеку потоков (`Threads::Threads`, с 1.11.1); в Windows - `ws2_32`.
 
 Если вы предпочитаете держать исходные тексты внутри собственного дерева, `add_subdirectory(external/starlet)`
 даст ту же цель под тем же именем, `StarLet::starlet`. В этом случае правила пакета и CPack у StarLet
@@ -392,12 +392,15 @@ target_link_libraries(hello PRIVATE StarLet::starlet)
 
 ## 2.4 Без CMake
 
-Четыре исходных файла и компилятор:
+Пять исходных файлов и компилятор:
 
 ```sh
-cc -std=gnu11 -O2 -c utility_routines.c avproto.c cli_routines.c starlet.c
-cc *.o -o your_app
+cc -std=gnu11 -O2 -c utility_routines.c avproto.c cli_routines.c starlet.c scanfao.c
+cc *.o -o your_app -pthread
 ```
+
+В системах POSIX оставляйте `-pthread`: в glibc до 2.34 функции `pthread_*`, которыми пользуется библиотека,
+лежат в отдельной библиотеке.
 
 Добавьте `-DNDEBUG` для тихой сборки. `sh tests/run.sh` собирает и запускает большую часть тестов тем
 же способом, уважая `CC` и `CFLAGS`.
@@ -2913,7 +2916,7 @@ char		l_buf [32];
 
 ## 12.2 Правила, которым следует код
 
-**Ничего сверх libc.** В Windows библиотека подключает `ws2_32` (для сокета syslog и значений адресов
+**Ничего сверх libc** (и библиотеки потоков там, где она отдельная, - glibc до 2.34). В Windows библиотека подключает `ws2_32` (для сокета syslog и значений адресов
 разборщика команд) и устанавливает `_WIN32_WINNT` в 0x0600 ради `WSASendMsg`.
 
 **Никакой жёсткой зависимости от дополнений glibc.** `strings.h` включается явно ради `strncasecmp`

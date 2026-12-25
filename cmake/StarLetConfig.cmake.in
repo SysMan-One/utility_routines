@@ -7,6 +7,12 @@
 #
 @PACKAGE_INIT@
 
+# 1.11.1: the exported target links Threads::Threads (POSIX)
+include(CMakeFindDependencyMacro)
+if (NOT WIN32)
+	find_dependency(Threads)
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/StarLetTargets.cmake")
 
 check_required_components(StarLet)

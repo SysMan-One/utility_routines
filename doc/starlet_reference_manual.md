@@ -3,10 +3,10 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.11.0
+    Software Version:   STARLET Version 1.11.1
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
-    Date:               21-DEC-2026
+    Date:               25-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -50,6 +50,13 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.11.1
+
+The `StarLet::starlet` target now brings the thread library with it (`Threads::Threads`, on POSIX systems), and
+`find_package(StarLet)` finds it. On glibc older than 2.34 (Ubuntu 20.04, for example) `pthread_*` functions are in a
+separate library, and a program that linked only `StarLet::starlet` failed to link. The library code is the same as in
+1.11.0.
 
 ## Changes in Version 1.11.0
 

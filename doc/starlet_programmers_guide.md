@@ -3,10 +3,10 @@
 ## Programmer's Guide
 
     Order Number:       STARLET-PG-0171
-    Software Version:   STARLET Version 1.11.0
+    Software Version:   STARLET Version 1.11.1
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Programmer's Guide of Version 1.7.1.
-    Date:               21-DEC-2026
+    Date:               25-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -372,7 +372,8 @@ target_link_libraries(hello PRIVATE StarLet::starlet)
 ```
 
 If you installed to a private prefix, tell CMake where to look: `-DCMAKE_PREFIX_PATH=$HOME/stuff`.
-The imported target `StarLet::starlet` brings the include directory with it. On Windows it also
+The imported target `StarLet::starlet` brings the include directory with it. On Linux, macOS and
+other POSIX systems it also brings the thread library (`Threads::Threads`, since 1.11.1); on Windows it
 brings `ws2_32`.
 
 If you prefer to have the sources inside your own tree, `add_subdirectory(external/starlet)` gives you
@@ -385,12 +386,15 @@ translation unit that decides whether a record carries the module, the routine a
 
 ## 2.4 Without CMake
 
-Four source files, and a compiler:
+Five source files, and a compiler:
 
 ```sh
-cc -std=gnu11 -O2 -c utility_routines.c avproto.c cli_routines.c starlet.c
-cc *.o -o your_app
+cc -std=gnu11 -O2 -c utility_routines.c avproto.c cli_routines.c starlet.c scanfao.c
+cc *.o -o your_app -pthread
 ```
+
+Keep `-pthread` on POSIX systems: with glibc older than 2.34 the `pthread_*` functions the library uses
+are in a separate library.
 
 Add `-DNDEBUG` for a quiet build. `sh tests/run.sh` builds and runs most of the tests the same way,
 honouring `CC` and `CFLAGS`.
@@ -2891,7 +2895,7 @@ long.
 
 ## 12.2 The Rules the Code Follows
 
-**Nothing beyond libc.** On Windows the library links `ws2_32` (for the syslog socket and the address
+**Nothing beyond libc** (and the thread library where it is separate, glibc older than 2.34). On Windows the library links `ws2_32` (for the syslog socket and the address
 values of the command parser) and sets `_WIN32_WINNT` to 0x0600 for `WSASendMsg`.
 
 **No hard dependency on glibc extras.** `strings.h` is included explicitly for `strncasecmp` (musl
