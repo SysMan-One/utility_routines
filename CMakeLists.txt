@@ -367,13 +367,16 @@
 #					did not link: the log ring's mutexes, pthread_atfork() of the cached thread id, the
 #					pthread_key_*() of the crash handler's signal stack.  No source change.  Manuals en/ru:
 #					the target brings Threads, the build without CMake lists scanfao.c and links -pthread.
+#		29-DEC-2026	CLD	VERSION -> 1.12.0. The stack of the loggers (utility_routines.c V.01-36): the _FAO
+#					routines format straight into the record buffer (2 KB less per call), UTIL$SZ_OUTBUF may be
+#					given by the client build (-D, #ifndef), the loss record of the ring is built in static buffers.
 #---
 
 
 cmake_minimum_required(VERSION 3.10)
 
 cmake_policy(SET CMP0048 NEW)
-project(StarLet  VERSION 1.11.1 DESCRIPTION "Utility Routines" LANGUAGES C)
+project(StarLet  VERSION 1.12.0 DESCRIPTION "Utility Routines" LANGUAGES C)
 
 # Included AFTER project() so a language (and thus the target architecture) is
 # known - GNUInstallDirs needs it to pick the default lib dir.

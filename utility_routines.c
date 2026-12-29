@@ -1,6 +1,6 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-35ECO01"
-#define	__REV__		"1.35.1"
+#define	__IDENT__	"V.01-36"
+#define	__REV__		"1.36.0"
 
 
 /*
@@ -212,6 +212,15 @@
 **	 9-DEC-2026	RRL	V.01-35ECO01: SIGTRAP is a fatal signal of the dump too (__builtin_trap() on aarch64 raises it,
 **				and its default action is a core dump like the others); after the dump a SIGTRAP is always raised
 **				again - an x86 int3 has moved past the instruction, a return would let the program go on (critic 11).
+**
+**	29-DEC-2026	CLD	V.01-36: the stack of a logger. __util$putmsg_fao(), __util$putmsgd_fao(), __util$log_fao(),
+**				__util$logd_fao() run FAO straight into the record buffer, right after the envelope (was: into a
+**				body[UTIL$SZ_OUTBUF] of its own, then copied): 2 KB less of every frame, the same text of the record;
+**				what does not fit is cut by FAO itself and marked BUFOVF (FAO keeps its first error: a BADDIR or NOPRM
+**				past the cut is now shown as BUFOVF). The SYSLOG copy of __util$log[d]_fao() is the body as it is in
+**				the record (its marker too). UTIL$SZ_OUTBUF (2048) may be given before (#ifndef, 128 .. 65535: a small
+**				target, ESP32). The buffers of the loss record of the ring (s_ring$lossput(), s_ring$lossbody()) are
+**				static - all their callers hold the lock of the ring: 2.7 KB less on that path.
 */
 
 
@@ -250,7 +259,13 @@
 #endif
 
 
-#define	UTIL$SZ_OUTBUF	2048
+#ifndef	UTIL$SZ_OUTBUF						/* A small target may take less (ESP32: 512): one log record	*/
+#define	UTIL$SZ_OUTBUF	2048					/* is at most this long, it is on the stack of every logger	*/
+#endif
+
+#if	(UTIL$SZ_OUTBUF < 128) || (UTIL$SZ_OUTBUF > 65535)		/* s_util$faomark() needs room for its marker,	*/
+#error	"UTIL$SZ_OUTBUF must be 128 .. 65535"				/* a FAO descriptor length is 16 bits		*/
+#endif
 
 #ifndef	_WIN32
 #include	<unistd.h>
@@ -1647,8 +1662,8 @@ static	int	s_ring$lossbody (
 		)
 {
 UTIL$LOSSACC	*l_la = &s_ring.loss;
-char		l_t1 [UTIL$K_PFXMAX], l_t2 [UTIL$K_PFXMAX], l_name [UTIL$K_LOSSNAME];
-UTIL$LOSSKEY	l_keys [UTIL$K_LOSSKEYS];
+static char	l_t1 [UTIL$K_PFXMAX], l_t2 [UTIL$K_PFXMAX], l_name [UTIL$K_LOSSNAME];	/* Under <lock>: one caller at a	*/
+static UTIL$LOSSKEY	l_keys [UTIL$K_LOSSKEYS];				/* time, off the stack of the logger	*/
 uint64_t	l_others = l_la->others;
 int		l_n, l_l1, l_l2, l_ln;
 unsigned	l_i;
@@ -1704,7 +1719,7 @@ static	int	s_ring$lossput (
 		uint64_t	a_extra
 		)
 {
-char		l_body [UTIL$K_LOSSBODY];
+static char	l_body [UTIL$K_LOSSBODY];				/* Under <lock>: off the stack of the logger */
 struct timespec	l_ts;
 int		l_n;
 
@@ -4361,14 +4376,13 @@ UTIL$LOGEV l_ev;
 unsigned	__util$putmsg_fao	(unsigned sts, int prmcnt, ...)
 {
 va_list	arglist;
-char	out [UTIL$SZ_OUTBUF + 8], body [UTIL$SZ_OUTBUF];
-fao_desc_t	bodydsc = $FAO_DESC(body);
+char	out [UTIL$SZ_OUTBUF + 8];
+fao_desc_t	bodydsc = {0};
 unsigned short	bodylen = 0;
 int	olen, sev, n, l_fas;
 fao_prm_t	prm [16];
 EMSG_RECORD *msgrec;
 UTIL$LOGEV l_ev;
-int	l_cut;
 
 	olen = s_util$logbegin (out, &l_ev, $SEV(sts), sts, NULL);	/* "DD-MM-YYYY HH:MM:SS.msc <tid> ", or its room */
 
@@ -4411,13 +4425,12 @@ int	l_cut;
 				(msgrec->facname && *msgrec->facname) ? msgrec->facname : "NONAME", s_severity[sev]);
 		olen = $MIN(olen, UTIL$SZ_OUTBUF - 1);
 
+		/* FAO right after the envelope, in <out> itself: what does not fit is cut by FAO and marked BUFOVF (TheWorks 50-3) */
+		bodydsc.dsc$w_length = (unsigned short) (UTIL$SZ_OUTBUF - olen - 1);
+		bodydsc.dsc$a_pointer = out + olen;
 		l_fas = __util$faol (msgrec->text, &bodylen, &bodydsc, prm, n);
-		/* The envelope and the body do not fit together: cut, and marked as the FAO buffer overflow is (TheWorks 50-3) */
-		if ( (l_cut = ((int) bodylen > (UTIL$SZ_OUTBUF - olen - 1))) )
-			bodylen = (unsigned short) (UTIL$SZ_OUTBUF - olen - 1);
-		memcpy (out + olen, body, (size_t) bodylen);
 		olen += (int) bodylen;
-		olen = s_util$faomark (out, olen, ((1 & l_fas) && l_cut) ? FAO$K_BUFOVF : l_fas);
+		olen = s_util$faomark (out, olen, l_fas);
 		}
 	else	{							/* No record - the default diagnostic */
 		sev = $SEV(sts);
@@ -4456,14 +4469,13 @@ unsigned	__util$putmsgd_fao	(unsigned sts, const char *__mod, const char *__fi, 
 va_list	arglist;
 const char	lfmt [] = {"[%s:%u] "},
 	mfmt [] = {"[%s\\%s:%u] "};
-char	out [UTIL$SZ_OUTBUF + 8], body [UTIL$SZ_OUTBUF];
-fao_desc_t	bodydsc = $FAO_DESC(body);
+char	out [UTIL$SZ_OUTBUF + 8];
+fao_desc_t	bodydsc = {0};
 unsigned short	bodylen = 0;
 int	olen, sev, n, l_fas;
 fao_prm_t	prm [16];
 EMSG_RECORD *msgrec;
 UTIL$LOGEV l_ev;
-int	l_cut;
 
 	olen = s_util$logbegin (out, &l_ev, $SEV(sts), sts, NULL);	/* "DD-MM-YYYY HH:MM:SS.msc <tid> ", or its room */
 	olen += __mod
@@ -4498,13 +4510,12 @@ int	l_cut;
 				(msgrec->facname && *msgrec->facname) ? msgrec->facname : "NONAME", s_severity[sev]);
 		olen = $MIN(olen, UTIL$SZ_OUTBUF - 1);
 
+		/* FAO right after the envelope, in <out> itself: what does not fit is cut by FAO and marked BUFOVF (TheWorks 50-3) */
+		bodydsc.dsc$w_length = (unsigned short) (UTIL$SZ_OUTBUF - olen - 1);
+		bodydsc.dsc$a_pointer = out + olen;
 		l_fas = __util$faol (msgrec->text, &bodylen, &bodydsc, prm, n);
-		/* The envelope and the body do not fit together: cut, and marked as the FAO buffer overflow is (TheWorks 50-3) */
-		if ( (l_cut = ((int) bodylen > (UTIL$SZ_OUTBUF - olen - 1))) )
-			bodylen = (unsigned short) (UTIL$SZ_OUTBUF - olen - 1);
-		memcpy (out + olen, body, (size_t) bodylen);
 		olen += (int) bodylen;
-		olen = s_util$faomark (out, olen, ((1 & l_fas) && l_cut) ? FAO$K_BUFOVF : l_fas);
+		olen = s_util$faomark (out, olen, l_fas);
 		}
 	else	{
 		sev = $SEV(sts);
@@ -4665,14 +4676,13 @@ unsigned	__util$logd_fao (
 {
 va_list	l_arglist;
 const char l_fmt [] = "[%s\\%s:%u] %%%s-%c:  ", l_lfmt [] = "[%s:%u] %%%s-%c:  ";
-char	l_out [UTIL$SZ_OUTBUF + 8], l_body [UTIL$SZ_OUTBUF];
-fao_desc_t	l_bodydsc = $FAO_DESC(l_body);
+char	l_out [UTIL$SZ_OUTBUF + 8], *l_body;
+fao_desc_t	l_bodydsc = {0};
 unsigned short	l_bodylen = 0;
 unsigned l_olen, l_isev = s_util$sev (a_sev), l_opcom = a_sev & STS$M_SYSLOG;
 int	l_n, l_fas;
 fao_prm_t	l_prm [16];
 UTIL$LOGEV l_ev;
-int	l_cut;
 
 	/* "DD-MM-YYYY HH:MM:SS.msc <tid> " + [mod\func:line] (or [func:line] with no module) + %<fac>-<s>: */
 	l_olen = (unsigned) s_util$logbegin (l_out, &l_ev, l_isev, 0, a_fac);
@@ -4693,13 +4703,16 @@ int	l_cut;
 		l_prm[l_n] = va_arg(l_arglist, fao_prm_t);
 	va_end (l_arglist);
 
-	l_fas = __util$faol (a_ctl, &l_bodylen, &l_bodydsc, l_prm, l_n);
-	if ( (l_cut = ((int) l_bodylen > (int) (UTIL$SZ_OUTBUF - l_olen - 1))) )	/* Cut: marked as BUFOVF */
-		l_bodylen = (unsigned short) (UTIL$SZ_OUTBUF - l_olen - 1);
-	memcpy (l_out + l_olen, l_body, (size_t) l_bodylen);
-	l_olen += l_bodylen;
-	l_olen = (unsigned) s_util$faomark (l_out, (int) l_olen, ((1 & l_fas) && l_cut) ? FAO$K_BUFOVF : l_fas);
+	/* FAO right after the envelope, in <l_out> itself: what does not fit is cut by FAO and marked BUFOVF */
+	l_bodydsc.dsc$w_length = (unsigned short) (UTIL$SZ_OUTBUF - l_olen - 1);
+	l_bodydsc.dsc$a_pointer = l_body = l_out + l_olen;
 
+	l_fas = __util$faol (a_ctl, &l_bodylen, &l_bodydsc, l_prm, l_n);
+	l_olen += l_bodylen;
+
+	l_olen = (unsigned) s_util$faomark (l_out, (int) l_olen, l_fas);
+	l_bodylen = (unsigned short) ((l_olen > (unsigned) (l_body - l_out)) ? l_olen - (unsigned) (l_body - l_out) : 0);	/* SYSLOG: the body	*/
+											/* as it is in the record, the marker too	*/
 	l_out[l_olen++] = '\n';
 
 	s_util$logsink (l_out, (int) l_olen, &l_ev);
@@ -5916,14 +5929,13 @@ unsigned	__util$log_fao (
 {
 va_list	l_arglist;
 const char l_fmt [] = "%%%s-%C: ";
-char	l_out [UTIL$SZ_OUTBUF + 8], l_body [UTIL$SZ_OUTBUF];
-fao_desc_t	l_bodydsc = $FAO_DESC(l_body);
+char	l_out [UTIL$SZ_OUTBUF + 8], *l_body;
+fao_desc_t	l_bodydsc = {0};
 unsigned short	l_bodylen = 0;
 unsigned l_olen, l_isev = s_util$sev (a_sev), l_opcom = a_sev & STS$M_SYSLOG;
 int	l_n, l_fas;
 fao_prm_t	l_prm [16];
 UTIL$LOGEV l_ev;
-int	l_cut;
 
 	/* The same sanity clamp as __util$log() applies, after STS$M_SYSLOG is gone	*/
 
@@ -5944,13 +5956,16 @@ int	l_cut;
 		l_prm[l_n] = va_arg(l_arglist, fao_prm_t);
 	va_end (l_arglist);
 
-	l_fas = __util$faol (a_ctl, &l_bodylen, &l_bodydsc, l_prm, l_n);
-	if ( (l_cut = ((int) l_bodylen > (int) (UTIL$SZ_OUTBUF - l_olen - 1))) )	/* Cut: marked as BUFOVF */
-		l_bodylen = (unsigned short) (UTIL$SZ_OUTBUF - l_olen - 1);
-	memcpy (l_out + l_olen, l_body, (size_t) l_bodylen);
-	l_olen += l_bodylen;
-	l_olen = (unsigned) s_util$faomark (l_out, (int) l_olen, ((1 & l_fas) && l_cut) ? FAO$K_BUFOVF : l_fas);
+	/* FAO right after the envelope, in <l_out> itself: what does not fit is cut by FAO and marked BUFOVF */
+	l_bodydsc.dsc$w_length = (unsigned short) (UTIL$SZ_OUTBUF - l_olen - 1);
+	l_bodydsc.dsc$a_pointer = l_body = l_out + l_olen;
 
+	l_fas = __util$faol (a_ctl, &l_bodylen, &l_bodydsc, l_prm, l_n);
+	l_olen += l_bodylen;
+
+	l_olen = (unsigned) s_util$faomark (l_out, (int) l_olen, l_fas);
+	l_bodylen = (unsigned short) ((l_olen > (unsigned) (l_body - l_out)) ? l_olen - (unsigned) (l_body - l_out) : 0);	/* SYSLOG: the body	*/
+											/* as it is in the record, the marker too	*/
 	l_out[l_olen++] = '\n';
 
 	s_util$logsink (l_out, (int) l_olen, &l_ev);
