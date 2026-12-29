@@ -374,7 +374,9 @@ target_link_libraries(hello PRIVATE StarLet::starlet)
 If you installed to a private prefix, tell CMake where to look: `-DCMAKE_PREFIX_PATH=$HOME/stuff`.
 The imported target `StarLet::starlet` brings the include directory with it. On Linux, macOS and
 other POSIX systems it also brings the thread library (`Threads::Threads`, since 1.11.1); on Windows it
-brings `ws2_32`.
+brings `ws2_32`. On a 32-bit target without 64-bit atomics in hardware (mips, mipsel) it brings libatomic,
+linked statically (since 1.12.0): a program needs no `libatomic.so.1` at run time. Without CMake, give
+`-Wl,--push-state,-Bstatic,-latomic,--pop-state` (or `-latomic`) after `libstarlet.a` on such a target.
 
 If you prefer to have the sources inside your own tree, `add_subdirectory(external/starlet)` gives you
 the same target under the same name, `StarLet::starlet`. In that case the package and CPack rules of

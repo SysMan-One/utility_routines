@@ -370,6 +370,9 @@
 #		29-DEC-2026	CLD	VERSION -> 1.12.0. The stack of the loggers (utility_routines.c V.01-36): the _FAO
 #					routines format straight into the record buffer (2 KB less per call), UTIL$SZ_OUTBUF may be
 #					given by the client build (-D, #ifndef), the loss record of the ring is built in static buffers.
+#					The 64-bit atomics of the log ring on a 32-bit target without them (mips, mipsel): the target
+#					links libatomic - statically, the plain -latomic otherwise (STARLET_ATOMIC64_*); the tests of
+#					the cross builds of mips/mipsel did not link since 1.10.
 #---
 
 
@@ -464,6 +467,37 @@ if (NOT WIN32)
 	find_package (Threads REQUIRED)
 	target_link_libraries (starlet PUBLIC Threads::Threads)
 endif()
+
+# 1.12.0: the log ring has 64-bit atomics (__atomic_*_n on uint64_t). A 32-bit target without them in hardware (mips,
+# mipsel, ...) takes them from libatomic: the target brings it - statically, so that neither the library nor a program
+# gets a run-time dependency on libatomic.so.1 for a few counters (the plain -latomic if a static one cannot be linked)
+if (NOT MSVC)
+	include (CheckCSourceCompiles)
+	set (l_atomic_src "#include <stdint.h>
+static uint64_t s_v;
+int main (void) { __atomic_store_n(&s_v, 1, __ATOMIC_RELAXED); return (int) __atomic_add_fetch(&s_v, 1, __ATOMIC_SEQ_CST) + (int) __atomic_load_n(&s_v, __ATOMIC_ACQUIRE); }")
+
+	check_c_source_compiles ("${l_atomic_src}" STARLET_ATOMIC64_BUILTIN)
+
+	if (NOT STARLET_ATOMIC64_BUILTIN)
+		set (l_atomic_static "-Wl,--push-state,-Bstatic,-latomic,--pop-state")
+		set (CMAKE_REQUIRED_LIBRARIES "${l_atomic_static}")
+		check_c_source_compiles ("${l_atomic_src}" STARLET_ATOMIC64_LIBATOMIC_STATIC)
+		set (CMAKE_REQUIRED_LIBRARIES "atomic")
+		check_c_source_compiles ("${l_atomic_src}" STARLET_ATOMIC64_LIBATOMIC)
+		unset (CMAKE_REQUIRED_LIBRARIES)
+
+		if (STARLET_ATOMIC64_LIBATOMIC_STATIC)
+			target_link_libraries (starlet PUBLIC "${l_atomic_static}")
+			message (STATUS "StarLet: 64-bit atomics from libatomic (static)")
+		elseif (STARLET_ATOMIC64_LIBATOMIC)
+			target_link_libraries (starlet PUBLIC atomic)
+			message (STATUS "StarLet: 64-bit atomics from libatomic (shared)")
+		else ()
+			message (FATAL_ERROR "StarLet: no 64-bit atomics on this target, not even by libatomic")
+		endif ()
+	endif ()
+endif ()
 
 if (WIN32)
 	# Winsock (__util$syslog(), the CLI's address values); WSASendMsg() needs Vista or later

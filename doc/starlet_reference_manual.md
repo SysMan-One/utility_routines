@@ -71,6 +71,10 @@ The loss record of the log ring (`UTIL$_LOGLOST`) is built in static buffers, be
 
 Measured on ESP32: a thread of `mbus-gw-t2r` that logs uses 2.7 KB of stack instead of 6.3 KB.
 
+The 64-bit atomics of the log ring on a 32-bit target without them in hardware (mips, mipsel): the `StarLet::starlet`
+target links libatomic, statically when it can (no run-time `libatomic.so.1`), else the plain `-latomic`. Since 1.10
+a program for such a target did not link (`__atomic_fetch_add_8` and the like were missing).
+
 ## Changes in Version 1.11.1
 
 The `StarLet::starlet` target now brings the thread library with it (`Threads::Threads`, on POSIX systems), and

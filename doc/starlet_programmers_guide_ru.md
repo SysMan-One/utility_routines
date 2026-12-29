@@ -381,6 +381,9 @@ target_link_libraries(hello PRIVATE StarLet::starlet)
 Если вы установили в личный префикс, скажите CMake, где искать: `-DCMAKE_PREFIX_PATH=$HOME/stuff`.
 Импортируемая цель `StarLet::starlet` приносит с собой каталог заголовков. В Linux, macOS и других
 системах POSIX она приносит также библиотеку потоков (`Threads::Threads`, с 1.11.1); в Windows - `ws2_32`.
+На 32-битной платформе без аппаратных 64-битных атомарных операций (mips, mipsel) она приносит libatomic,
+подключённую статически (с 1.12.0): программе не нужна `libatomic.so.1` во время работы. Без CMake на такой
+платформе укажите `-Wl,--push-state,-Bstatic,-latomic,--pop-state` (или `-latomic`) после `libstarlet.a`.
 
 Если вы предпочитаете держать исходные тексты внутри собственного дерева, `add_subdirectory(external/starlet)`
 даст ту же цель под тем же именем, `StarLet::starlet`. В этом случае правила пакета и CPack у StarLet
