@@ -1,6 +1,6 @@
 #define	__MODULE__	"UTIL$"
-#define	__IDENT__	"V.01-36"
-#define	__REV__		"1.36.0"
+#define	__IDENT__	"V.01-36ECO01"
+#define	__REV__		"1.36.1"
 
 
 /*
@@ -221,6 +221,21 @@
 **				the record (its marker too). UTIL$SZ_OUTBUF (2048) may be given before (#ifndef, 128 .. 65535: a small
 **				target, ESP32). The buffers of the loss record of the ring (s_ring$lossput(), s_ring$lossbody()) are
 **				static - all their callers hold the lock of the ring: 2.7 KB less on that path.
+**
+**	29-DEC-2026	CLD	V.01-36ECO01: the log ring on macOS (seen on macOS 12 Intel and 15 arm64; the logring test hung for
+**				hours in the macos CI job since 1.10). send(MSG_DONTWAIT) to a blocking AF_UNIX stream socket waits
+**				there for room for all of it: on Darwin a blocking stream socket is written after poll() said
+**				POLLOUT, at most SO_SNDLOWAT octets at a time (the room poll() promises); the crash dump sets it
+**				non-blocking (put back after), as a pipe without a descriptor of its own. ENOBUFS of a datagram
+**				socket (Darwin: a full AF_UNIX receiver, where Linux says EAGAIN) is tried again 1 ms later,
+**				UTIL$K_NOBUFSMAX times, then the record is dropped as refused (was: dropped at once); the crash
+**				dump tries it again 1 ms later until its time limit. Linux keeps dropping it at once.
+**				s_crash$altfree() frees an alternate stack only when it is not the thread's any more: after a
+**				siglongjmp() out of the crash handler Darwin refuses to take it off (EPERM) and it was freed while
+**				registered - the next signal killed the process with SIGILL. Darwin gives a SIGBUS sent by
+**				kill()/raise() si_code 2 (SIGTRAP: 1), as a fault: the crash handler raises the signal again in every
+**				case there (after a fault it waits and kills before the instruction runs again); a SIGBUS or
+**				SIGTRAP sent to a program which ignores it is taken as a fault there.
 */
 
 
@@ -1361,6 +1376,10 @@ typedef struct util_logrec_t {
 #define	UTIL$K_EXITMS		2000							/* Default exit flush limit, ms		*/
 #define	UTIL$K_WAITMS		1000							/* Default ERROR/FATAL wait, ms		*/
 #define	UTIL$K_POLLMS		100							/* The longest single poll() of a wait	*/
+#define	UTIL$K_SOCKPIECE	512							/* Darwin: the longest send() to a blocking
+												** stream socket without SO_SNDLOWAT	*/
+#define	UTIL$K_NOBUFSMAX	200							/* ENOBUFS of one datagram: tries (1 ms
+												** apart), then it is dropped		*/
 
 enum	{
 	UTIL$K_FD_UNKNOWN = 0,			/* Not checked yet						*/
@@ -1434,7 +1453,10 @@ static struct util_logring_t {
 	int		fdkind;			/* UTIL$K_FD_*							*/
 	int		wfd;			/* The descriptor written to: <fd>, or our own non-blocking one	*/
 	int		wown;			/* 1 - <wfd> is ours (closed by s_ring$fdreset())		*/
-	int		wpoll;			/* 1 - poll() POLLOUT before a write (UTIL$K_FD_PIPE, blocking)	*/
+	int		wpoll;			/* 1 - poll() POLLOUT before a write (UTIL$K_FD_PIPE, blocking;
+					** UTIL$K_FD_SOCK, blocking, on Darwin)				*/
+	int		wlowat;			/* Darwin, UTIL$K_FD_SOCK with <wpoll>: the longest send()	*/
+	int		nobufs;			/* ENOBUFS in a row for the datagram now being sent		*/
 	dev_t		fdev;			/* What was behind <fd>: a change is found before every write	*/
 	ino_t		fino;
 	mode_t		fmode;
@@ -1750,6 +1772,7 @@ static	void	s_ring$fdreset (void)
 
 	s_ring.wfd = -1;
 	s_ring.wown = 0;
+	s_ring.nobufs = 0;
 	s_ring.fdkind = UTIL$K_FD_UNKNOWN;
 }
 
@@ -1829,8 +1852,26 @@ uint32_t l_start;
 		return	s_ring.fdkind = UTIL$K_FD_PLAIN;
 
 	if ( S_ISSOCK(l_st.st_mode) )
-		return	s_ring.fdkind = (!getsockopt (s_ring.fd, SOL_SOCKET, SO_TYPE, &l_type, &l_tl) && ((SOCK_DGRAM == l_type) || (SOCK_SEQPACKET == l_type)))
+		{
+		s_ring.fdkind = (!getsockopt (s_ring.fd, SOL_SOCKET, SO_TYPE, &l_type, &l_tl) && ((SOCK_DGRAM == l_type) || (SOCK_SEQPACKET == l_type)))
 			? UTIL$K_FD_DGRAM : UTIL$K_FD_SOCK;
+#ifdef	__APPLE__
+		/* Darwin: send(MSG_DONTWAIT) to a blocking AF_UNIX stream socket still waits for room for all of it.  poll()
+		** says POLLOUT when there is room for SO_SNDLOWAT octets: a piece no longer than that does not block - unless
+		** another writer of the same socket takes the room between the poll() and the send()
+		*/
+		if ( (UTIL$K_FD_SOCK == s_ring.fdkind) && !l_nb )
+			{
+			l_tl = sizeof(s_ring.wlowat);
+
+			if ( getsockopt (s_ring.fd, SOL_SOCKET, SO_SNDLOWAT, &s_ring.wlowat, &l_tl) || (0 >= s_ring.wlowat) )
+				s_ring.wlowat = UTIL$K_SOCKPIECE;
+
+			s_ring.wpoll = 1;
+			}
+#endif
+		return	s_ring.fdkind;
+		}
 
 	s_ring.fdkind = UTIL$K_FD_PIPE;
 
@@ -1908,7 +1949,7 @@ uint32_t	l_first = s_ring.stgw, l_start = l_first ? s_ring.stgend[l_first - 1] :
 }
 
 /*
- * A datagram socket refused one record (EMSGSIZE, ECONNREFUSED, ENOBUFS ...): that record is counted as not written and the
+ * A datagram socket refused one record (EMSGSIZE, ECONNREFUSED ...; Darwin: ENOBUFS UTIL$K_NOBUFSMAX times): that record is counted as not written and the
  * next one is tried - a datagram is all or nothing, the records after it are not touched.  (Under <olock>.)
  */
 static	void	s_ring$dgfail (
@@ -1945,6 +1986,18 @@ uint32_t	l_i;
 	return	l_len;
 }
 
+/* Darwin, a blocking stream socket: poll() says there is room (or an error, which the send() then gives) */
+static	int	s_ring$sockready (void)
+{
+struct pollfd	l_pfd;
+
+	l_pfd.fd = s_ring.fd;
+	l_pfd.events = POLLOUT;
+	l_pfd.revents = 0;
+
+	return	(0 < poll (&l_pfd, 1, 0)) && (l_pfd.revents & (POLLOUT | POLLERR | POLLHUP | POLLNVAL));
+}
+
 /*
 **++
 **  FUNCTIONAL DESCRIPTION:
@@ -1960,7 +2013,7 @@ uint32_t	l_i;
 static	int	s_ring$write (void)
 {
 const char	*l_p;
-size_t		l_len;
+size_t		l_len, l_want = 0;
 ssize_t		l_n;
 struct pollfd	l_pfd;
 int		l_kind;
@@ -1975,6 +2028,18 @@ int		l_kind;
 	switch ( l_kind )
 		{
 		case UTIL$K_FD_SOCK:
+			if ( s_ring.wpoll )			/* Darwin, a blocking socket: see s_ring$fdkind()	*/
+				{
+				if ( !s_ring$sockready () )
+					{
+					__atomic_add_fetch (&s_ring.o_eagain, 1, __ATOMIC_RELAXED);
+					return	UTIL$K_OUT_BLOCK;
+					}
+
+				l_want = l_len;			/* A cut here is a partial write too	*/
+				l_len = $MIN(l_len, (size_t) s_ring.wlowat);
+				}
+
 			l_n = send (s_ring.wfd, l_p, l_len, MSG_DONTWAIT);
 			break;
 
@@ -2014,6 +2079,18 @@ int		l_kind;
 		if ( EINTR == errno )
 			return	UTIL$K_OUT_MORE;
 
+		/* Darwin: ENOBUFS of a datagram (a full AF_UNIX receiver, poll() does not wait for it): tried again 1 ms later,
+		** UTIL$K_NOBUFSMAX times at most - then the record is dropped as refused (a receiver too small for it)
+		*/
+#ifdef	__APPLE__
+		if ( (UTIL$K_FD_DGRAM == l_kind) && (ENOBUFS == errno) && (++s_ring.nobufs <= UTIL$K_NOBUFSMAX) )
+			{
+			poll (NULL, 0, 1);
+			__atomic_add_fetch (&s_ring.o_eagain, 1, __ATOMIC_RELAXED);
+			return	UTIL$K_OUT_BLOCK;
+			}
+#endif
+
 		if ( (EAGAIN == errno) || (EWOULDBLOCK == errno) )
 			{
 			__atomic_add_fetch (&s_ring.o_eagain, 1, __ATOMIC_RELAXED);
@@ -2022,6 +2099,7 @@ int		l_kind;
 
 		if ( UTIL$K_FD_DGRAM == l_kind )
 			{
+			s_ring.nobufs = 0;
 			s_ring$dgfail (errno);			/* A datagram: only this record is lost	*/
 			return	UTIL$K_OUT_MORE;
 			}
@@ -2038,9 +2116,10 @@ int		l_kind;
 
 	s_ring.stgoff += (uint32_t) l_n;
 	s_ring.wrok = 1;
+	s_ring.nobufs = 0;
 	__atomic_add_fetch (&s_ring.o_wroctets, (uint64_t) l_n, __ATOMIC_RELAXED);
 
-	if ( (size_t) l_n < l_len )				/* Less than asked: the rest goes with the next write	*/
+	if ( (size_t) l_n < $MAX(l_len, l_want) )		/* Less than asked: the rest goes with the next write	*/
 		__atomic_add_fetch (&s_ring.o_partial, 1, __ATOMIC_RELAXED);
 
 	while ( (s_ring.stgw < s_ring.stgn) && (s_ring.stgend[s_ring.stgw] <= s_ring.stgoff) )
@@ -2848,6 +2927,7 @@ static	int	s_ring$tryline (
 		)
 {
 ssize_t		l_n;
+size_t		l_len;
 struct pollfd	l_pfd;
 int		l_kind = s_ring$fdkind (), l_nl;
 const char	*l_p;
@@ -2868,8 +2948,22 @@ const char	*l_p;
 	a_buf[0] = '\n';
 	l_p = a_buf + 1 - l_nl;
 
-	l_n = ((UTIL$K_FD_SOCK == l_kind) || (UTIL$K_FD_DGRAM == l_kind)) ? send (s_ring.wfd, l_p, a_len + l_nl, MSG_DONTWAIT)
-		: write (s_ring.wfd, l_p, a_len + l_nl);	/* A pipe: shorter than PIPE_BUF, all or nothing	*/
+	l_len = a_len + l_nl;
+
+	if ( (UTIL$K_FD_SOCK == l_kind) && s_ring.wpoll )	/* Darwin, a blocking socket: see s_ring$fdkind()	*/
+		{
+		if ( !s_ring$sockready () )
+			{
+			if ( l_nl )
+				UTIL$ATOMIC_STORE(&s_wftorn, 1);
+			return	0;
+			}
+
+		l_len = $MIN(l_len, (size_t) s_ring.wlowat);
+		}
+
+	l_n = ((UTIL$K_FD_SOCK == l_kind) || (UTIL$K_FD_DGRAM == l_kind)) ? send (s_ring.wfd, l_p, l_len, MSG_DONTWAIT)
+		: write (s_ring.wfd, l_p, l_len);		/* A pipe: shorter than PIPE_BUF, all or nothing	*/
 
 	if ( l_n <= 0 )
 		{
@@ -2972,6 +3066,9 @@ socklen_t	l_tl = sizeof(l_type);
 		{
 		a_cf->kind = (!getsockopt (a_cf->fd, SOL_SOCKET, SO_TYPE, &l_type, &l_tl) && ((SOCK_DGRAM == l_type) || (SOCK_SEQPACKET == l_type)))
 			? UTIL$K_FD_DGRAM : UTIL$K_FD_SOCK;
+#ifdef	__APPLE__
+		if ( UTIL$K_FD_DGRAM == a_cf->kind )	/* Darwin: send(MSG_DONTWAIT) to a blocking stream socket waits, so	*/
+#endif							/* it is made non-blocking for the dump as below	*/
 		return;
 		}
 
@@ -3052,6 +3149,13 @@ int		l_ms;
 			{
 			if ( (EINTR == errno) || (EAGAIN == errno) || (EWOULDBLOCK == errno) )
 				continue;
+#ifdef	__APPLE__
+			if ( ENOBUFS == errno )			/* A full AF_UNIX receiver: poll() does not wait for it	*/
+				{
+				poll (NULL, 0, 1);
+				continue;
+				}
+#endif
 			break;
 			}
 
@@ -3435,11 +3539,24 @@ struct sigaction l_act;
 	signal (a_sig, SIG_DFL);
 	errno = l_errno;
 
+#ifdef	__APPLE__
+	/* Darwin gives a SIGBUS sent by kill()/raise() si_code 2 and a SIGTRAP 1: it is not told from a fault.  Raised again in
+	** every case: after a fault the signal waits (blocked in the handler) and kills before the instruction runs again
+	*/
+	(void) l_fault;
+	raise (a_sig);
+#else
 	if ( !l_fault )
 		raise (a_sig);
+#endif
 }
 
-/* The alternate stack of a thread is let go at its exit - only if it is still the one in use */
+/*
+ * The alternate stack of a thread is let go at its exit (or by __util$logring_end()).  If it is still the stack of the
+ * thread and cannot be taken off (in use; Darwin: after a siglongjmp() out of a handler which ran on it the kernel still
+ * takes it as in use - SS_ONSTACK is not shown, SS_DISABLE fails with EPERM), it is left to the thread, not freed: a signal
+ * delivered to freed memory kills the process with SIGILL (macOS), or overwrites the heap
+ */
 static	void	s_crash$altfree (
 		void		*a_stack
 		)
@@ -3449,11 +3566,13 @@ stack_t	l_cur, l_off;
 	if ( !a_stack )
 		return;
 
-	if ( !sigaltstack (NULL, &l_cur) && (l_cur.ss_sp == a_stack) && !(l_cur.ss_flags & SS_ONSTACK) )
+	if ( !sigaltstack (NULL, &l_cur) && (l_cur.ss_sp == a_stack) && !(l_cur.ss_flags & SS_DISABLE) )
 		{
 		memset (&l_off, 0, sizeof(l_off));
 		l_off.ss_flags = SS_DISABLE;
-		sigaltstack (&l_off, NULL);
+
+		if ( (l_cur.ss_flags & SS_ONSTACK) || sigaltstack (&l_off, NULL) )
+			return;				/* Left registered, not freed: one stack per such thread at most	*/
 		}
 
 	free (a_stack);

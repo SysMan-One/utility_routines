@@ -128,7 +128,7 @@ jobs:
   # macos-15 (arm64): the macos-14 image is retired (every run of the job was cancelled)
   macos:
     runs-on: macos-15
-    timeout-minutes: 45                       # Not the 6 h default: the logring test hung there
+    timeout-minutes: 45                       # Not the 6 h default: the logring test hung there (before UTIL V.01-36ECO01)
     steps:
       - uses: actions/checkout@v5
 
@@ -137,24 +137,26 @@ jobs:
           cc --version | head -1
           cmake -B build -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
           cmake --build build -j
-          ctest --test-dir build --output-on-failure --timeout 900 -E '^logring'   # A hung test shows its output
+          ctest --test-dir build --output-on-failure --timeout 900
 
-      #	The logring test hangs on macOS since 1.10 (in s_partdup): run it alone, and if it is still there after 4 minutes
-      #	take the stacks of all its threads (sample) before it is killed - TEMPORARY, until it is understood
-      - name: logring with the stacks of a hang (diagnostic)
+  # Intel macOS 12 on our own Mac (runner DMN-MacOs, user ghrunner): pushes and manual runs of this repository only -
+  # the code of a pull request from another fork never runs on it
+  macos-x64:
+    if: github.repository == 'SysMan-One/utility_routines' && github.event_name != 'pull_request'
+    runs-on: [self-hosted, macOS, X64, dmn-macos]
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4             # Node 20: v5 runs Node 24, which wants macOS 13.5+ (this one is 12)
+
+      - name: Build and test (CMake / CTest, Apple clang, x86_64)
         run: |
-          build/test_logring > logring.out 2>&1 &
-          pid=$!
-          for i in $(seq 1 240); do kill -0 $pid 2>/dev/null || break; sleep 1; done
-          if kill -0 $pid 2>/dev/null; then
-            echo "=== still running after 240 s: the stacks ==="
-            sample $pid 3 -file sample.txt > /dev/null 2>&1 || true
-            sed -n '1,400p' sample.txt || true
-            lsof -p $pid 2>/dev/null | tail -25 || true
-            kill -9 $pid
-          fi
-          echo "=== the output ==="
-          tail -40 logring.out
+          cc --version | head -1
+          rm -rf build
+          cmake -B build -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
+          cmake --build build -j
+          ctest --test-dir build --output-on-failure --timeout 900
 
   msys2:
     strategy:

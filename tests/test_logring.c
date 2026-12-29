@@ -127,6 +127,12 @@ static	volatile int * volatile	s_badp = (volatile int *) 8;	/* A fault, through 
 #define	LRT$K_TRAPSIG	SIGTRAP
 #endif
 
+#ifdef	__APPLE__
+#define	LRT$K_THROVF	SIGBUS		/* macOS: the guard page of a thread's stack gives SIGBUS	*/
+#else
+#define	LRT$K_THROVF	SIGSEGV
+#endif
+
 /* The child died of <a_sig> (the fault tests which a sanitizer would take run only in builds without one) */
 static	int	s_diedof (int a_st, int a_sig)
 {
@@ -1870,6 +1876,7 @@ char	l_path [64];
 int	l_fd, l_st, l_pp [2];
 int64_t	l_ms;
 BUF	l_b;
+char	l_sig [64];
 
 	printf("-- the crash handler: a blocking pipe which stops, EPIPE, a program handler, faults at once, an overflow in a thread\n");
 
@@ -1943,8 +1950,9 @@ BUF	l_b;
 		l_fd = s_tmpfile(l_path);
 		l_st = s_child(s_c_thrdovf, 0, l_fd, &l_ms);
 		s_readfile(l_path, &l_b);
-		CHECK( s_diedof(l_st, SIGSEGV), "an overflow in a thread: SIGSEGV (%#x)", l_st);
-		CHECK( strstr(l_b.p, "the thread overflows") && strstr(l_b.p, "%UTILS-F-LOGCRASH, signal 11"), "dumped from the thread's alternate stack");
+		CHECK( s_diedof(l_st, LRT$K_THROVF), "an overflow in a thread: SIGSEGV or (macOS) SIGBUS (%#x)", l_st);
+		snprintf(l_sig, sizeof(l_sig), "%%UTILS-F-LOGCRASH, signal %d", LRT$K_THROVF);
+		CHECK( strstr(l_b.p, "the thread overflows") && strstr(l_b.p, l_sig), "dumped from the thread's alternate stack");
 		close(l_fd); unlink(l_path); free(l_b.p);
 		}
 }
@@ -2339,7 +2347,7 @@ UTIL$LOGSTAT l_s;
 	/* A datagram socket refuses one record (too big): only that one is lost and counted	*/
 	{
 	char	l_big [1900], l_d [4096];
-	int	l_k = 0;
+	int	l_k = 0, l_wr = 0;
 	ssize_t	l_n;
 
 	CHECK( 0 == socketpair(AF_UNIX, SOCK_DGRAM, 0, l_sv), "socketpair(SOCK_DGRAM)");
@@ -2356,15 +2364,19 @@ UTIL$LOGSTAT l_s;
 		{
 		__util$logdrain(NULL);
 		while ( 0 < (l_n = recv(l_sv[1], l_d, sizeof(l_d), MSG_DONTWAIT)) )
+			{
 			l_k++;
+			l_wr += (NULL != memmem(l_d, (size_t) l_n, "-W-LOGWRERR,", 12));
+			}
 		}
 	__util$logstat(&l_s);
 	__util$logring_end(0);
 	__util$setlogfd(STDOUT_FILENO);
 	close(l_sv[0]); close(l_sv[1]);
 	if ( l_s.ringfail )
-		CHECK( 2 == l_k && 1 == l_s.ringfail && 2 == l_s.written, "the two small ones arrived, the big one counted (%d, fail %llu, written %llu)",
-			l_k, (unsigned long long) l_s.ringfail, (unsigned long long) l_s.written);
+		CHECK( 3 == l_k && 1 == l_wr && 1 == l_s.ringfail && 3 == l_s.written,
+			"the two small ones and the LOGWRERR summary arrived, the big one counted (%d, %d LOGWRERR, fail %llu, written %llu)",
+			l_k, l_wr, (unsigned long long) l_s.ringfail, (unsigned long long) l_s.written);
 	else	printf("  (the system took a datagram of %zu octets: nothing to refuse)\n", sizeof(l_big));
 	}
 }
