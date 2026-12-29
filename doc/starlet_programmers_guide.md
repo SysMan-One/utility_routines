@@ -3,10 +3,10 @@
 ## Programmer's Guide
 
     Order Number:       STARLET-PG-0171
-    Software Version:   STARLET Version 1.11.1
+    Software Version:   STARLET Version 1.12.0
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Programmer's Guide of Version 1.7.1.
-    Date:               25-DEC-2026
+    Date:               29-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -806,6 +806,15 @@ Things worth knowing:
   mark: ` [FAO BUFOVF]` for `$LOG_FAO` and `$PUTMSG_FAO`, ` [BUFOVF]` for `$LOG`, `$PUTMSG`, `$TRACE`
   and `__util$out`. (Since 1.10.0; before that, a record whose envelope and body did not fit together
   was cut without a mark.)
+* **The record length is a build option.** `UTIL$SZ_OUTBUF` (2048 by default) is `#ifndef` in `utility_routines.c`
+  and may be set from 128 to 65535 (`#error` otherwise); a small target takes less, for example 512 on ESP32. The `$` is expanded by `make` and the
+  shell inside `-D`, so do not use `-D`: put `#define UTIL$SZ_OUTBUF 512` into a header and force-include it before
+  `utility_routines.c`: with CMake `-DCMAKE_C_FLAGS="-include /path/to/that.h"`, with plain gcc `-include that.h`. It takes effect only when StarLet itself is
+  compiled with it: a prebuilt `libstarlet.a` keeps 2048. **Stack:** a logger keeps one record buffer of this size on
+  the stack; since 1.12.0 `$LOG_FAO` and `$PUTMSG_FAO` format straight into it (one buffer of `UTIL$SZ_OUTBUF` less per call: 2 KB with the default 2048), and the loss record
+  of the log ring is built in static buffers. On ESP32 a thread that logs uses 2.7 KB of stack instead of 6.3 KB. A text
+  that does not fit is cut by FAO and marked ` [FAO BUFOVF]` (FAO keeps its first error, so a `BADDIR` or `NOPRM` past
+  the cut shows as `BUFOVF`).
 * **One `write()` per record.** The buffer is built, then written whole. Two threads do not interleave
   within a line. (`$DUMPHEX` writes a line at a time.) If a `write()` fails, the record is counted,
   and the next record that is written in full is followed by one summary,

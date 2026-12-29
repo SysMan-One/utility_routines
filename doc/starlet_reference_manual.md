@@ -3,10 +3,10 @@
 ## Reference Manual
 
     Order Number:       STARLET-RM-0171
-    Software Version:   STARLET Version 1.11.1
+    Software Version:   STARLET Version 1.12.0
     Operating System:   Linux, Windows, Android
     Revision/Update:    This manual supersedes the Reference Manual of Version 1.9.1.
-    Date:               25-DEC-2026
+    Date:               29-DEC-2026
 
     Copyright (C) 2026 StarLet Squad and Ruslan R. Laishev.
 
@@ -50,6 +50,26 @@ The sources of the routines are `utility_routines.h` and `utility_routines.c`, `
 the `.c` files carries a `FUNCTIONAL DESCRIPTION` block at its head. The regression tests in the
 directory `tests/` show real calls. Where this manual and the behaviour of the code disagree, the
 code is right and this manual is to be corrected.
+
+## Changes in Version 1.12.0
+
+The logging routines use less stack. `__util$putmsg_fao()`, `__util$putmsgd_fao()`, `__util$log_fao()` and
+`__util$logd_fao()` (`$PUTMSG_FAO`, `$LOG_FAO`) now format the FAO text straight into the record buffer, after the
+envelope, instead of into a `body[UTIL$SZ_OUTBUF]` of their own that was then copied: one buffer of `UTIL$SZ_OUTBUF` less stack
+per call (2 KB with the default 2048). The text
+of the record is the same. A text that does not fit is cut by FAO and marked ` [FAO BUFOVF]`; FAO keeps its first error,
+so a `BADDIR` or `NOPRM` found after the cut now shows as `BUFOVF`. The SYSLOG copy made by `__util$log_fao()` and
+`__util$logd_fao()` is the body as it stands in the record (its mark too).
+
+`UTIL$SZ_OUTBUF`, the length of the longest log record (2048 by default), may be set by the program that builds the
+library, in the range 128 to 65535 (`#error` otherwise); a small target takes less, for example 512 on ESP32. See
+Section 2.2 of this manual and Section 4.2 of the Programmer's Guide. It takes effect only when `utility_routines.c`
+itself is compiled with it: a prebuilt `libstarlet.a` keeps 2048.
+
+The loss record of the log ring (`UTIL$_LOGLOST`) is built in static buffers, because all its callers hold the ring lock:
+2.7 KB less stack on that path.
+
+Measured on ESP32: a thread of `mbus-gw-t2r` that logs uses 2.7 KB of stack instead of 6.3 KB.
 
 ## Changes in Version 1.11.1
 
@@ -1259,15 +1279,31 @@ envelope `%FACILITY-S:` and the text:
 | `__util$trace()` | `[module\routine:line] ` padded with spaces to column 72, then text |
 | `__util$dumphex()` | `[routine:line] Dump of N octets follows:` and the lines of the dump |
 
-A record ends with a line feed and is written by one `write()`. The record is limited to 2047 octets
-(1023 for `__util$trace()`); a longer one is cut.
+A record ends with a line feed and is written by one `write()`. The record is limited to `UTIL$SZ_OUTBUF` - 1
+octets (2047 by default; 1023 for `__util$trace()`); a longer one is cut.
 
 **A cut record is marked.** A record that was cut to fit its buffer always carries a mark at its end:
 ` [FAO BUFOVF]` for `__util$log_fao()`, `__util$putmsg_fao()` and the routines of the same kind, and
 ` [BUFOVF]` for `__util$log()`, `__util$putmsg()`, `__util$trace()` and `__util$out()`. The buffers of
-`__util$out()` and of the trace are 1024 octets, the others 2048, the line feed included. The
+`__util$out()` and of the trace are 1024 octets (`__util$trace()` and `__util$out()` keep their own fixed buffers,
+`out[1024]` in `utility_routines.c`, whatever `UTIL$SZ_OUTBUF` is), the others `UTIL$SZ_OUTBUF` (2048 by default), the line
+feed included. The
 ` [FAO BUFOVF]` mark is written also when only the envelope and the body did not fit (up to 1.9.11 that
 case was not marked).
+
+**The length of a record and the stack.** The length of the longest record, `UTIL$SZ_OUTBUF` (2048 by default),
+is `#ifndef` in `utility_routines.c`, so the program that builds the library may give another value, from 128 to
+65535 (anything else is an `#error`); a small target takes less, for example 512 on ESP32 where the stacks of the
+tasks are small. The name has a `$`, which `make` and the shell expand inside `-D`, so do not give it with `-D`: put
+`#define UTIL$SZ_OUTBUF 512` into a header and force-include that header before `utility_routines.c`: with CMake
+`-DCMAKE_C_FLAGS="-include /path/to/that.h"`, with plain gcc `-include that.h`. It
+takes effect only when StarLet itself (`utility_routines.c`) is compiled with it: a prebuilt `libstarlet.a` keeps
+2048. A logger keeps one record buffer of this size on the stack. Since 1.12.0 `__util$log_fao()`,
+`__util$logd_fao()`, `__util$putmsg_fao()` and `__util$putmsgd_fao()` format straight into it and need no second
+buffer for the body (`UTIL$SZ_OUTBUF` less than before: 2 KB with the default 2048); the loss record of the log ring is built in static buffers. Measured on
+ESP32, a thread that logs uses 2.7 KB of stack instead of 6.3 KB. A text that does not fit is cut by FAO and ends with
+` [FAO BUFOVF]`; FAO keeps its first error, so a `BADDIR` or `NOPRM` past the cut shows as `BUFOVF`. The SYSLOG copy of
+`__util$log_fao()` is the body as it stands in the record, its mark too.
 
 **A failed write is counted.** From 1.10.0, in every program, a record whose `write()` fails is not
 lost without a trace. A short write is continued and `EINTR` is repeated. If the write still fails, the
