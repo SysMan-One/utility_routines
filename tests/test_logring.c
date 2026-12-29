@@ -106,12 +106,6 @@ static	volatile int * volatile	s_badp = (volatile int *) 8;	/* A fault, through 
 #define	LRT$K_TSAN	0
 #endif
 
-#if	defined(__SANITIZE_THREAD__)
-#define	LRT$K_TSAN	1
-#else
-#define	LRT$K_TSAN	0
-#endif
-
 /* An integer division by zero traps only on x86 (aarch64 gives 0); __builtin_trap() is SIGILL on x86 and on 32-bit ARM (udf),
 ** SIGTRAP elsewhere (aarch64 brk, mips teq, ppc tw, riscv ebreak) */
 #if	defined(__x86_64__) || defined(__i386__)

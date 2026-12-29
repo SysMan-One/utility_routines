@@ -721,6 +721,7 @@ int	l_k = 0, l_n = 0;
 }
 
 /* The length of the prefix s_util$pfxrender() writes for thread <a_tid> without the options: "DD-MM-YYYY HH:MM:SS.mmm " + %6u + " " */
+#ifndef	_WIN32
 static inline int	s_util$pfxlen (
 		unsigned	a_tid
 		)
@@ -730,6 +731,7 @@ int	l_k = s_util$dec(l_tmp, a_tid);
 
 	return	20 + 3 + 1 + ((l_k < 6) ? 6 : l_k) + 1;
 }
+#endif	/* _WIN32: only the POSIX log ring and its records use it */
 
 /*
 **++
@@ -889,6 +891,7 @@ int64_t	l_last;
 }
 
 /* The time now, ns since the Epoch: CLOCK_REALTIME, not the coarse clock - the event time of a ring record and of the summaries */
+#ifndef	_WIN32
 static inline int64_t	s_util$nowns (
 		struct timespec	*a_ts
 		)
@@ -900,6 +903,7 @@ static inline int64_t	s_util$nowns (
 #endif
 	return	(int64_t) a_ts->tv_sec * 1000000000LL + a_ts->tv_nsec;
 }
+#endif	/* _WIN32: only the POSIX log ring and its records use it */
 
 /* "DD-MM-YYYY HH:MM:SS.uuuuuu" of a time in ns since the Epoch, for the texts of the summary records; returns the length */
 static	int	s_util$tmtext (
