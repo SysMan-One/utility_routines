@@ -88,13 +88,7 @@ struct timespec l_ts;
 
 static	volatile int * volatile	s_badp = (volatile int *) 8;	/* A fault, through a pointer the compiler does not follow	*/
 
-#if	defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define	LRT$K_SANITIZED	1
-#else
-#define	LRT$K_SANITIZED	0
-#endif
-
-/* ThreadSanitizer: gcc tells it by __SANITIZE_THREAD__, clang by __has_feature(thread_sanitizer) */
+/* The sanitizers: gcc tells them by __SANITIZE_ADDRESS__/__SANITIZE_THREAD__, clang by __has_feature() */
 #if	defined(__SANITIZE_THREAD__)
 #define	LRT$K_TSAN	1
 #elif	defined(__has_feature)
@@ -105,6 +99,19 @@ static	volatile int * volatile	s_badp = (volatile int *) 8;	/* A fault, through 
 #ifndef	LRT$K_TSAN
 #define	LRT$K_TSAN	0
 #endif
+
+#if	defined(__SANITIZE_ADDRESS__)
+#define	LRT$K_ASAN	1
+#elif	defined(__has_feature)
+#if	__has_feature(address_sanitizer)
+#define	LRT$K_ASAN	1
+#endif
+#endif
+#ifndef	LRT$K_ASAN
+#define	LRT$K_ASAN	0
+#endif
+
+#define	LRT$K_SANITIZED	(LRT$K_ASAN || LRT$K_TSAN)		/* The fault cases are the sanitizer's own then	*/
 
 /* An integer division by zero traps only on x86 (aarch64 gives 0); __builtin_trap() is SIGILL on x86 and on 32-bit ARM (udf),
 ** SIGTRAP elsewhere (aarch64 brk, mips teq, ppc tw, riscv ebreak) */
